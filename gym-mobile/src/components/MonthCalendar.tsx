@@ -93,8 +93,8 @@ export default function MonthCalendar({ year, month, marks, selected, onSelect, 
             >
               <Text style={{
                 color: isSel ? theme.background : theme.text,
-                fontWeight: isToday ? '800' : '500',
-                fontSize: 13,
+                fontWeight: isToday ? '800' : '600',
+                fontSize: 15,
               }}>
                 {d}
               </Text>
@@ -122,7 +122,11 @@ export default function MonthCalendar({ year, month, marks, selected, onSelect, 
 }
 
 const styles = StyleSheet.create({
-  wrap: { borderRadius: 16, borderWidth: 1, padding: 14, marginHorizontal: 20, marginBottom: 14 },
+  wrap: {
+    borderRadius: 16, borderWidth: 1, padding: 14,
+    marginHorizontal: 20, marginBottom: 14,
+    maxWidth: 520, alignSelf: 'center', width: '100%',
+  },
   header: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
     marginBottom: 10,
@@ -132,11 +136,12 @@ const styles = StyleSheet.create({
   weekCell: { flex: 1, textAlign: 'center', fontSize: 11, fontWeight: '700' },
   grid: { flexDirection: 'row', flexWrap: 'wrap' },
   cell: {
-    width: `${100 / 7}%`, aspectRatio: 1,
+    width: `${100 / 7}%`, height: 48,
     alignItems: 'center', justifyContent: 'center',
+    gap: 2,
   },
-  dotsRow: { flexDirection: 'row', gap: 3, marginTop: 2, height: 5 },
-  dot: { width: 5, height: 5, borderRadius: 3 },
+  dotsRow: { flexDirection: 'row', gap: 3, height: 6, alignItems: 'center' },
+  dot: { width: 6, height: 6, borderRadius: 3 },
   legend: { flexDirection: 'row', gap: 16, marginTop: 10, justifyContent: 'center' },
   legendItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
 });
