@@ -33,6 +33,12 @@ export function useRoleGuard(expected: Role) {
       try {
         const me = await Api.me();
         if (!active) return;
+        // Signed up but never attached to a gym — finish onboarding first.
+        if (!me.gym_id && me.role !== 'super_admin') {
+          setState('redirecting');
+          router.replace('/onboarding' as any);
+          return;
+        }
         if (me.role !== expected) {
           setState('redirecting');
           router.replace(dashboardForRole(me.role) as any);

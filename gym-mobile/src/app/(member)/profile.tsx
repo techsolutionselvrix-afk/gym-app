@@ -13,8 +13,10 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { Colors } from '@/constants/theme';
 import { useAppTheme } from '@/context/ThemeContext';
+import { router } from 'expo-router';
 import { Api, Profile } from '@/lib/api';
 import { signOutWithConfirm } from '@/lib/auth';
+import EditProfileModal from '@/components/EditProfileModal';
 
 const prettyGender = (g?: string | null) => {
   if (!g) return '—';
@@ -28,6 +30,7 @@ export default function ProfileScreen() {
 
   const [notificationsEnabled, setNotificationsEnabled] = useState(true);
   const [profile, setProfile] = useState<Profile | null>(null);
+  const [editing, setEditing] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -50,19 +53,19 @@ export default function ProfileScreen() {
       title: 'Personal Information',
       subtitle: 'Manage your personal details',
       icon: 'person-outline' as const,
-      action: () => showComingSoon('Personal Information'),
+      action: () => setEditing(true),
     },
     {
       title: 'Membership',
       subtitle: 'View your plan and validity',
       icon: 'card-outline' as const,
-      action: () => showComingSoon('Membership'),
+      action: () => router.push('/(member)/membership' as any),
     },
     {
       title: 'Workout History',
       subtitle: 'Review your fitness activity',
       icon: 'barbell-outline' as const,
-      action: () => showComingSoon('Workout History'),
+      action: () => router.push('/(member)/attendance' as any),
     },
     {
       title: 'Notifications',
@@ -103,7 +106,7 @@ export default function ProfileScreen() {
 
           <Pressable
             style={styles.headerButton}
-            onPress={() => showComingSoon('Edit Profile')}
+            onPress={() => setEditing(true)}
             accessibilityLabel="Edit profile"
           >
             <Ionicons name="create-outline" size={22} color={theme.text} />
@@ -287,6 +290,13 @@ export default function ProfileScreen() {
 
         <View style={{ height: 20 }} />
       </ScrollView>
+
+      <EditProfileModal
+        visible={editing}
+        profile={profile}
+        onClose={() => setEditing(false)}
+        onSaved={setProfile}
+      />
     </SafeAreaView>
   );
 }

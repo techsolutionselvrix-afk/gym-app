@@ -91,6 +91,7 @@ export const Api = {
   checkIn: (gym_id: string) =>
     api<Attendance>('/attendance/check-in', { method: 'POST', body: { gym_id, method: 'qr' } }),
   myAttendance: () => api<Attendance[]>('/attendance/me'),
+  gymAttendance: (days = 30) => api<Attendance[]>(`/attendance/gym?days=${days}`),
 
   myMemberships: () => api<MembershipRow[]>('/memberships/me'),
   subscribe: (plan_id: string) =>
@@ -117,6 +118,11 @@ export const Api = {
   createHoliday: (body: { date: string; title: string; description?: string }) =>
     api<GymHoliday>('/holidays', { method: 'POST', body }),
   deleteHoliday: (id: string) => api<void>(`/holidays/${id}`, { method: 'DELETE' }),
+
+  setupOwner: (body: { gym_name: string; address?: string; phone?: string; email?: string }) =>
+    api<Profile>('/onboarding/owner', { method: 'POST', body }),
+  joinGym: (join_code: string) =>
+    api<Profile>('/onboarding/join', { method: 'POST', body: { join_code } }),
 };
 
 export interface GymHoliday {
@@ -215,6 +221,7 @@ export interface Gym {
   email?: string | null;
   logo_url?: string | null;
   status: 'active' | 'suspended' | 'trial';
+  join_code?: string | null;
 }
 
 export interface Plan {

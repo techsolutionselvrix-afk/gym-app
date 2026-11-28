@@ -63,6 +63,10 @@ const handleLogin = async () => {
       return;
     }
     const me = await Api.me();
+    if (!me.gym_id && me.role !== 'super_admin') {
+      router.replace({ pathname: '/onboarding', params: { role: role ?? 'member' } } as any);
+      return;
+    }
     router.replace(routeForRole(me.role) as any);
   } catch (e) {
     const msg = e instanceof ApiError ? e.message : (e as Error).message;
@@ -182,6 +186,16 @@ const handleLogin = async () => {
               ]}
             >
               {submitting ? 'Signing in...' : 'Log In'}
+            </Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => router.push('/(auth)/forgot-password' as any)}
+            style={{ marginTop: 14, alignSelf: 'center' }}
+            hitSlop={8}
+          >
+            <Text style={{ color: theme.primary, fontSize: 13, fontWeight: '600' }}>
+              Forgot password?
             </Text>
           </Pressable>
         </View>

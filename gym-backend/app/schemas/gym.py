@@ -30,3 +30,5 @@ class GymOut(ORMBase, Timestamps):
     email: Optional[str] = None
     logo_url: Optional[str] = None
     status: GymStatus
+    # Only populated for the gym's own admin / super admin; stripped for members.
+    join_code: Optional[str] = None

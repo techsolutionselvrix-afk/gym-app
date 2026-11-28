@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.deps import CurrentUser, get_current_user, require_roles, require_same_gym
@@ -69,6 +69,29 @@ def check_out(payload: CheckoutRequest, user: CurrentUser = Depends(get_current_
         .execute()
     )
     return res.data[0]
+
+
+@router.get("/gym", response_model=list[AttendanceOut])
+def gym_attendance(
+    user: CurrentUser = Depends(require_roles("admin", "super_admin")),
+    days: int = Query(30, ge=1, le=365),
+    limit: int = Query(500, ge=1, le=2000),
+):
+    """Recent check-ins across the whole gym, for owner-side reporting."""
+    if not user.gym_id and user.role != "super_admin":
+        raise HTTPException(400, "No gym attached")
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    sb = get_service_client()
+    q = (
+        sb.table("attendance")
+        .select("*")
+        .gte("checked_in_at", since)
+        .order("checked_in_at", desc=True)
+        .limit(limit)
+    )
+    if user.role != "super_admin":
+        q = q.eq("gym_id", user.gym_id)
+    return q.execute().data or []
 
 
 @router.get("/me", response_model=list[AttendanceOut])

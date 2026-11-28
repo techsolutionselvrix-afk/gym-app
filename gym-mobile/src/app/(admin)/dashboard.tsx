@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   View,
   Text,
@@ -12,24 +12,64 @@ import { router } from 'expo-router';
 import { useAppTheme } from '@/context/ThemeContext';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { Api, Profile } from '@/lib/api';
+import { Api, Attendance, MembershipRow, Profile } from '@/lib/api';
 
+const DAY = 86400000;
 
 export default function OwnerDashboard() {
  const { theme, themeMode } = useAppTheme();
  const [members, setMembers] = useState<Profile[]>([]);
+ const [memberships, setMemberships] = useState<MembershipRow[]>([]);
+ const [attendance, setAttendance] = useState<Attendance[]>([]);
 
  useEffect(() => {
     let active = true;
-    Api.listMembers().then((rows) => { if (active) setMembers(rows); }).catch(() => {});
+    Promise.all([
+      Api.listMembers().catch(() => [] as Profile[]),
+      Api.listMemberships('all').catch(() => [] as MembershipRow[]),
+      Api.gymAttendance(30).catch(() => [] as Attendance[]),
+    ]).then(([m, ms, att]) => {
+      if (!active) return;
+      setMembers(m ?? []);
+      setMemberships(ms ?? []);
+      setAttendance(att ?? []);
+    });
     return () => { active = false; };
   }, []);
 
+  const counts = useMemo(() => {
+    const now = Date.now();
+    const activeEnd = new Map<string, number>();
+    for (const m of memberships) {
+      if (m.status !== 'active') continue;
+      const end = new Date(m.end_date).getTime();
+      if (end < now) continue;
+      const prev = activeEnd.get(m.member_id);
+      if (prev == null || end > prev) activeEnd.set(m.member_id, end);
+    }
+
+    const today = new Date().toDateString();
+    const todayCheckins = new Set(
+      attendance
+        .filter((a) => new Date(a.checked_in_at).toDateString() === today)
+        .map((a) => a.member_id),
+    );
+
+    const expiringSoon = members.filter((m) => {
+      const end = activeEnd.get(m.id);
+      return end != null && end - now <= 10 * DAY;
+    }).length;
+
+    const noActivePlan = members.filter((m) => !activeEnd.has(m.id)).length;
+
+    return { todayAttendance: todayCheckins.size, expiringSoon, noActivePlan };
+  }, [members, memberships, attendance]);
+
   const stats = [
     { label: 'Total Members', value: String(members.length), icon: 'people-outline' },
-    { label: "Today's Attendance", value: '—', icon: 'calendar-outline' },
-    { label: 'Pending Payments', value: '—', icon: 'wallet-outline' },
-    { label: 'Expiring Soon', value: '—', icon: 'time-outline' },
+    { label: "Today's Attendance", value: String(counts.todayAttendance), icon: 'calendar-outline' },
+    { label: 'No Active Plan', value: String(counts.noActivePlan), icon: 'wallet-outline' },
+    { label: 'Expiring Soon', value: String(counts.expiringSoon), icon: 'time-outline' },
   ] as const;
 
   const quickActions = [
@@ -234,7 +274,10 @@ export default function OwnerDashboard() {
           >
             <Pressable
               style={styles.alertRow}
-              onPress={() => router.push('/(admin)/members' as any)}
+              onPress={() => router.push({
+                pathname: '/(admin)/members',
+                params: { filter: 'expiring' },
+              } as any)}
             >
               <View
                 style={[
@@ -260,7 +303,7 @@ export default function OwnerDashboard() {
                     { color: theme.secondaryText },
                   ]}
                 >
-                  Members needing renewal
+                  {counts.expiringSoon} member{counts.expiringSoon === 1 ? '' : 's'} needing renewal
                 </Text>
               </View>
 
@@ -277,7 +320,10 @@ export default function OwnerDashboard() {
 
             <Pressable
               style={styles.alertRow}
-              onPress={() => router.push('/(admin)/members' as any)}
+              onPress={() => router.push({
+                pathname: '/(admin)/members',
+                params: { filter: 'unpaid' },
+              } as any)}
             >
               <View
                 style={[
@@ -294,7 +340,7 @@ export default function OwnerDashboard() {
 
               <View style={styles.alertContent}>
                 <Text style={[styles.alertTitle, { color: theme.text }]}>
-                  Pending Payments
+                  No Active Plan
                 </Text>
 
                 <Text
@@ -303,7 +349,7 @@ export default function OwnerDashboard() {
                     { color: theme.secondaryText },
                   ]}
                 >
-                  Review outstanding dues
+                  {counts.noActivePlan} member{counts.noActivePlan === 1 ? '' : 's'} without a membership
                 </Text>
               </View>
 
@@ -320,7 +366,10 @@ export default function OwnerDashboard() {
 
             <Pressable
               style={styles.alertRow}
-              onPress={() => router.push('/(admin)/members' as any)}
+              onPress={() => router.push({
+                pathname: '/(admin)/members',
+                params: { filter: 'inactive' },
+              } as any)}
             >
               <View
                 style={[
@@ -346,7 +395,7 @@ export default function OwnerDashboard() {
                     { color: theme.secondaryText },
                   ]}
                 >
-                  Check attendance inactivity
+                  No check-in in the last 14 days
                 </Text>
               </View>
 

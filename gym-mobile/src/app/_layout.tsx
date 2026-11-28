@@ -25,10 +25,13 @@ function AppNavigator() {
       >
         <Stack.Screen name="index" />
         <Stack.Screen name="choose-role" />
+        <Stack.Screen name="onboarding" />
 
         {/* Authentication */}
         <Stack.Screen name="(auth)/login" />
         <Stack.Screen name="(auth)/register" />
+        <Stack.Screen name="(auth)/forgot-password" />
+        <Stack.Screen name="reset-password" />
 
         {/* Gym Owner */}
         <Stack.Screen name="(admin)" />

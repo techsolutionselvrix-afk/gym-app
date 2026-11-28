@@ -12,6 +12,7 @@ import { router } from 'expo-router';
 import { useAppTheme } from '@/context/ThemeContext';
 import { Api, Gym, Profile } from '@/lib/api';
 import { signOutWithConfirm } from '@/lib/auth';
+import EditProfileModal from '@/components/EditProfileModal';
 
 const prettyGender = (g?: string | null) => {
   if (!g) return '—';
@@ -23,6 +24,7 @@ export default function AdminProfileScreen() {
   const { theme } = useAppTheme();
   const [profile, setProfile] = useState<Profile | null>(null);
   const [gym, setGym] = useState<Gym | null>(null);
+  const [editing, setEditing] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -45,7 +47,9 @@ export default function AdminProfileScreen() {
             <Ionicons name="chevron-back" size={28} color={theme.text} />
           </Pressable>
           <Text style={[styles.title, { color: theme.text }]}>Profile</Text>
-          <View style={{ width: 28 }} />
+          <Pressable onPress={() => setEditing(true)} hitSlop={10}>
+            <Ionicons name="create-outline" size={24} color={theme.primary} />
+          </Pressable>
         </View>
 
         <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
@@ -86,6 +90,13 @@ export default function AdminProfileScreen() {
 
         <View style={{ height: 24 }} />
       </ScrollView>
+
+      <EditProfileModal
+        visible={editing}
+        profile={profile}
+        onClose={() => setEditing(false)}
+        onSaved={setProfile}
+      />
     </SafeAreaView>
   );
 }

@@ -51,13 +51,9 @@ const menuItems: MenuItem[] = [
   },
   {
     title: 'Customization',
-    subtitle: 'Customize your gym experience',
+    subtitle: 'Gym details, join code, appearance',
     icon: 'color-palette-outline',
-    onPress: () =>
-      router.push({
-        pathname: '/(admin)/coming-soon' as any,
-        params: { feature: 'Customization', icon: 'color-palette-outline' },
-      }),
+    onPress: () => router.push('/(admin-pages)/customization' as any),
   },
   {
     title: 'Profile',

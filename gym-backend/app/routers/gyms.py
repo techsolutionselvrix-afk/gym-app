@@ -124,6 +124,8 @@ def get_gym(gym_id: str, user: CurrentUser = Depends(require_roles("admin", "sup
     data = sb.table("gyms").select("*").eq("id", gym_id).single().execute().data
     if not data:
         raise HTTPException(404, "Gym not found")
+    if user.role == "member":
+        data.pop("join_code", None)
     return data
 
 
