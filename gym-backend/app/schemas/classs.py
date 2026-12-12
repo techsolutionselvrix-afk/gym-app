@@ -18,3 +18,4 @@ class ClassOut(BaseModel):
     end_time: datetime
     capacity: int
     trainer_id: str | None = None
+    trainer_name: str | None = None

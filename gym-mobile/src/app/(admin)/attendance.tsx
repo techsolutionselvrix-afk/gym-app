@@ -1,405 +1,199 @@
-import {
-View,
-Text,
-StyleSheet,
-ScrollView,
-TextInput,
-Pressable,
-} from 'react-native';
-import { useEffect, useState } from 'react';
-import { Ionicons } from '@expo/vector-icons';
+import { useCallback, useMemo, useState } from 'react';
+import { Text } from 'react-native';
+import { useFocusEffect } from 'expo-router';
 import { useAppTheme } from '@/context/ThemeContext';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { Api } from '@/lib/api';
+import { Api, ApiError, Attendance, Profile } from '@/lib/api';
+import {
+  Avatar,
+  Banner,
+  Button,
+  EmptyState,
+  ListGroup,
+  ListRow,
+  Loading,
+  PageHeader,
+  Row,
+  Screen,
+  SearchField,
+  Segmented,
+  StatTile,
+  Type,
+} from '@/components/ui/kit';
 
-type Row = { id: string; name: string; time: string; status: string };
+type Tab = 'in' | 'out';
 
-export default function AttendanceScreen() {
-const { theme } = useAppTheme();
+const fmtTime = (iso: string) =>
+  new Date(iso).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 
-const [members, setMembers] = useState<Row[]>([]);
-
-useEffect(() => {
-  let active = true;
-  Api.listMembers()
-    .then((rows) => {
-      if (!active) return;
-      setMembers(rows.map((m) => ({
-        id: m.id,
-        name: m.full_name || m.email || 'Unnamed',
-        time: '—',
-        status: 'Absent',
-      })));
-    })
-    .catch(() => {});
-  return () => { active = false; };
-}, []);
-const [search, setSearch] = useState('');
-
-const presentCount = members.filter(
-(member) => member.status === 'Present'
-).length;
-
-const absentCount = members.filter(
-(member) => member.status === 'Absent'
-).length;
-
-const lateCount = members.filter(
-(member) => member.status === 'Late'
-).length;
-
-const markAttendance = (id: string, status: string) => {
-setMembers((previous) =>
-previous.map((member) =>
-member.id === id
-? {
-...member,
-status,
-time: status === 'Absent' ? '--' : 'Now',
-}
-: member
-)
-);
+const duration = (fromIso: string, toIso?: string | null) => {
+  const ms = (toIso ? new Date(toIso).getTime() : Date.now()) - new Date(fromIso).getTime();
+  const mins = Math.max(0, Math.floor(ms / 60000));
+  const h = Math.floor(mins / 60);
+  return h ? `${h}h ${mins % 60}m` : `${mins}m`;
 };
 
-const filteredMembers = members.filter((member) =>
-member.name.toLowerCase().includes(search.toLowerCase())
-);
+export default function OwnerAttendanceScreen() {
+  const { theme } = useAppTheme();
+  const [gymId, setGymId] = useState<string | null>(null);
+  const [members, setMembers] = useState<Profile[]>([]);
+  const [rows, setRows] = useState<Attendance[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [tab, setTab] = useState<Tab>('in');
+  const [search, setSearch] = useState('');
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-return (
-<SafeAreaView
-style={[styles.container, { backgroundColor: theme.background }]}
->
-<ScrollView showsVerticalScrollIndicator={false}>
-<View style={styles.header}>
-<View>
-<Text style={[styles.title, { color: theme.text }]}>Attendance</Text>
-<Text style={[styles.subtitle, { color: theme.secondaryText }]}>Track your members' attendance</Text>
-</View>
+  const load = useCallback(async () => {
+    const [me, m, att] = await Promise.all([
+      Api.me().catch(() => null),
+      Api.listMembers().catch(() => [] as Profile[]),
+      Api.gymAttendance(1).catch(() => [] as Attendance[]),
+    ]);
+    setGymId(me?.gym_id ?? null);
+    setMembers(m ?? []);
+    setRows(att ?? []);
+    setLoading(false);
+    setRefreshing(false);
+  }, []);
 
-      <Pressable
-        style={[styles.dateButton, { backgroundColor: theme.card }]}
-      >
-        <Ionicons
-          name="calendar-outline"
-          size={19}
-          color={theme.primary}
-        />
-        <Text style={[styles.dateText, { color: theme.text }]}>
-          Today
-        </Text>
-      </Pressable>
-    </View>
+  useFocusEffect(useCallback(() => { load(); }, [load]));
 
-    <View style={[styles.dateCard, { backgroundColor: theme.card }]}>
-      <Text style={[styles.dateLabel, { color: theme.secondaryText }]}>
-        Today's Attendance
-      </Text>
-      <Text style={[styles.dateValue, { color: theme.text }]}>
-        {new Date().toLocaleDateString('en-IN', {
-          day: '2-digit',
-          month: 'long',
-          year: 'numeric',
-        })}
-      </Text>
-    </View>
+  const today = useMemo(() => {
+    const key = new Date().toDateString();
+    // Latest visit per member today.
+    const byMember = new Map<string, Attendance>();
+    for (const r of rows) {
+      if (new Date(r.checked_in_at).toDateString() !== key) continue;
+      const prev = byMember.get(r.member_id);
+      if (!prev || r.checked_in_at > prev.checked_in_at) byMember.set(r.member_id, r);
+    }
+    return byMember;
+  }, [rows]);
 
-    <View style={styles.statsRow}>
-      <View style={[styles.statCard, { backgroundColor: theme.card }]}>
-        <Ionicons name="checkmark-circle" size={24} color="#16A34A" />
-        <Text style={[styles.statNumber, { color: theme.text }]}>
-          {presentCount}
-        </Text>
-        <Text style={[styles.statLabel, { color: theme.secondaryText }]}>
-          Present
-        </Text>
-      </View>
+  const nameOf = useMemo(() => {
+    const m = new Map(members.map((p) => [p.id, p.full_name || p.email || 'Member']));
+    return (id: string) => m.get(id) ?? 'Member';
+  }, [members]);
 
-      <View style={[styles.statCard, { backgroundColor: theme.card }]}>
-        <Ionicons name="close-circle" size={24} color="#DC2626" />
-        <Text style={[styles.statNumber, { color: theme.text }]}>
-          {absentCount}
-        </Text>
-        <Text style={[styles.statLabel, { color: theme.secondaryText }]}>
-          Absent
-        </Text>
-      </View>
+  const onFloor = [...today.values()].filter((r) => !r.checked_out_at).length;
+  const q = search.trim().toLowerCase();
+  const match = (label: string) => !q || label.toLowerCase().includes(q);
 
-      <View style={[styles.statCard, { backgroundColor: theme.card }]}>
-        <Ionicons name="time" size={24} color="#D97706" />
-        <Text style={[styles.statNumber, { color: theme.text }]}>
-          {lateCount}
-        </Text>
-        <Text style={[styles.statLabel, { color: theme.secondaryText }]}>
-          Late
-        </Text>
-      </View>
-    </View>
+  const inList = [...today.values()]
+    .sort((a, b) => b.checked_in_at.localeCompare(a.checked_in_at))
+    .filter((r) => match(nameOf(r.member_id)));
+  const outList = members
+    .filter((m) => !today.has(m.id))
+    .filter((m) => match(m.full_name || m.email || ''));
 
-    <View style={styles.sectionHeader}>
-      <Text style={[styles.sectionTitle, { color: theme.text }]}>
-        Member Attendance
-      </Text>
-      <Text style={{ color: theme.secondaryText, fontSize: 12 }}>
-        {members.length} Members
-      </Text>
-    </View>
+  const checkIn = async (member: Profile) => {
+    if (!gymId) return;
+    setBusyId(member.id);
+    setError(null);
+    try {
+      const row = await Api.manualCheckIn(gymId, member.id);
+      setRows((prev) => [row, ...prev.filter((r) => r.id !== row.id)]);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : (e as Error).message);
+    } finally {
+      setBusyId(null);
+    }
+  };
 
-    <View
-      style={[
-        styles.searchBox,
-        { backgroundColor: theme.card, borderColor: theme.border },
-      ]}
-    >
-      <Ionicons
-        name="search-outline"
-        size={20}
-        color={theme.secondaryText}
-      />
-      <TextInput
-        placeholder="Search member..."
-        placeholderTextColor={theme.secondaryText}
-        value={search}
-        onChangeText={setSearch}
-        style={[styles.searchInput, { color: theme.text }]}
-      />
-    </View>
+  const checkOut = async (r: Attendance) => {
+    setBusyId(r.member_id);
+    setError(null);
+    try {
+      const row = await Api.checkOut(r.id);
+      setRows((prev) => prev.map((x) => (x.id === row.id ? row : x)));
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : (e as Error).message);
+    } finally {
+      setBusyId(null);
+    }
+  };
 
-    {filteredMembers.map((member) => (
-      <View
-        key={member.id}
-        style={[
-          styles.memberCard,
-          { backgroundColor: theme.card, borderColor: theme.border },
+  const dateLabel = new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
+
+  return (
+    <Screen refreshing={refreshing} onRefresh={() => { setRefreshing(true); load(); }}>
+      <PageHeader title="Attendance" subtitle={dateLabel} />
+
+      <Row style={{ marginBottom: 12 }}>
+        <StatTile icon="log-in-outline" value={today.size} label="Checked in today" />
+        <StatTile icon="barbell-outline" value={onFloor} label="On the floor now" />
+      </Row>
+
+      {error ? <Banner tone="danger" icon="alert-circle" title={error} onPress={() => setError(null)} /> : null}
+
+      <Segmented
+        options={[
+          { key: 'in', label: 'Checked in', count: today.size },
+          { key: 'out', label: 'Not in yet', count: Math.max(0, members.length - today.size) },
         ]}
-      >
-        <View style={styles.memberInfo}>
-          <View
-            style={[
-              styles.avatar,
-              { backgroundColor: theme.background },
-            ]}
-          >
-            <Text style={[styles.avatarText, { color: theme.primary }]}>
-              {member.name.charAt(0)}
-            </Text>
-          </View>
+        value={tab}
+        onChange={setTab}
+      />
+      <SearchField value={search} onChangeText={setSearch} placeholder="Search members" />
 
-          <View style={{ flex: 1 }}>
-            <Text style={[styles.memberName, { color: theme.text }]}>
-              {member.name}
-            </Text>
-            <Text style={{ color: theme.secondaryText, fontSize: 12 }}>
-              {member.time}
-            </Text>
-          </View>
-
-          <Text
-            style={[
-              styles.status,
-              {
-                color:
-                  member.status === 'Present'
-                    ? '#16A34A'
-                    : member.status === 'Late'
-                      ? '#D97706'
-                      : '#DC2626',
-              },
-            ]}
-          >
-            {member.status}
-          </Text>
-        </View>
-
-        <View style={styles.actionRow}>
-          <Pressable
-            onPress={() => markAttendance(member.id, 'Present')}
-            style={[
-              styles.actionButton,
-              { backgroundColor: '#16A34A15' },
-            ]}
-          >
-            <Ionicons name="checkmark" size={16} color="#16A34A" />
-            <Text style={{ color: '#16A34A', fontSize: 12 }}>
-              Present
-            </Text>
-          </Pressable>
-
-          <Pressable
-            onPress={() => markAttendance(member.id, 'Absent')}
-            style={[
-              styles.actionButton,
-              { backgroundColor: '#DC262615' },
-            ]}
-          >
-            <Ionicons name="close" size={16} color="#DC2626" />
-            <Text style={{ color: '#DC2626', fontSize: 12 }}>
-              Absent
-            </Text>
-          </Pressable>
-
-          <Pressable
-            onPress={() => markAttendance(member.id, 'Late')}
-            style={[
-              styles.actionButton,
-              { backgroundColor: '#D9770615' },
-            ]}
-          >
-            <Ionicons name="time-outline" size={16} color="#D97706" />
-            <Text style={{ color: '#D97706', fontSize: 12 }}>
-              Late
-            </Text>
-          </Pressable>
-        </View>
-      </View>
-    ))}
-
-    {filteredMembers.length === 0 && (
-      <Text style={[styles.emptyText, { color: theme.secondaryText }]}>
-        No members found.
-      </Text>
-    )}
-  </ScrollView>
-</SafeAreaView>
-
-
-);
+      {loading ? (
+        <Loading />
+      ) : tab === 'in' ? (
+        inList.length === 0 ? (
+          <EmptyState
+            icon="log-in-outline"
+            title={q ? 'No matches' : 'No check-ins yet today'}
+            body={q ? 'Try a different name.' : 'Members appear here when they scan in, or when you check them in from “Not in yet”.'}
+          />
+        ) : (
+          <ListGroup>
+            {inList.map((r) => {
+              const open = !r.checked_out_at;
+              return (
+                <ListRow
+                  key={r.id}
+                  leading={<Avatar name={nameOf(r.member_id)} accent={open} />}
+                  title={nameOf(r.member_id)}
+                  subtitle={
+                    `In ${fmtTime(r.checked_in_at)} · ${r.method === 'manual' ? 'Front desk' : 'QR'}` +
+                    (open ? ` · ${duration(r.checked_in_at)} so far` : ` · ${duration(r.checked_in_at, r.checked_out_at)}`)
+                  }
+                  right={
+                    open ? (
+                      <Button label="Check out" size="sm" variant="secondary"
+                        loading={busyId === r.member_id} onPress={() => checkOut(r)} />
+                    ) : (
+                      <Text style={[Type.micro, { color: theme.secondaryText }]}>LEFT {fmtTime(r.checked_out_at!)}</Text>
+                    )
+                  }
+                />
+              );
+            })}
+          </ListGroup>
+        )
+      ) : outList.length === 0 ? (
+        <EmptyState
+          icon="checkmark-done-outline"
+          title={q ? 'No matches' : members.length ? 'Everyone’s been in today' : 'No members yet'}
+          body={q ? 'Try a different name.' : undefined}
+        />
+      ) : (
+        <ListGroup>
+          {outList.map((m) => (
+            <ListRow
+              key={m.id}
+              leading={<Avatar name={m.full_name || m.email} />}
+              title={m.full_name || 'Unnamed member'}
+              subtitle={m.email ?? undefined}
+              right={
+                <Button label="Check in" size="sm" icon="log-in-outline"
+                  loading={busyId === m.id} disabled={!gymId} onPress={() => checkIn(m)} />
+              }
+            />
+          ))}
+        </ListGroup>
+      )}
+    </Screen>
+  );
 }
-
-const styles = StyleSheet.create({
-container: {
-flex: 1,
-paddingHorizontal: 20,
-},
-header: {
-flexDirection: 'row',
-justifyContent: 'space-between',
-alignItems: 'center',
-marginTop: 15,
-marginBottom: 20,
-},
-title: {
-fontSize: 26,
-fontWeight: 'bold',
-},
-subtitle: {
-fontSize: 12,
-marginTop: 5,
-},
-dateButton: {
-flexDirection: 'row',
-alignItems: 'center',
-padding: 10,
-borderRadius: 10,
-gap: 6,
-},
-dateText: {
-fontSize: 12,
-fontWeight: '600',
-},
-dateCard: {
-padding: 17,
-borderRadius: 14,
-marginBottom: 16,
-},
-dateLabel: {
-fontSize: 12,
-},
-dateValue: {
-fontSize: 17,
-fontWeight: 'bold',
-marginTop: 6,
-},
-statsRow: {
-flexDirection: 'row',
-gap: 10,
-marginBottom: 25,
-},
-statCard: {
-flex: 1,
-alignItems: 'center',
-paddingVertical: 16,
-borderRadius: 13,
-},
-statNumber: {
-fontSize: 22,
-fontWeight: 'bold',
-marginTop: 7,
-},
-statLabel: {
-fontSize: 11,
-marginTop: 3,
-},
-sectionHeader: {
-flexDirection: 'row',
-justifyContent: 'space-between',
-alignItems: 'center',
-marginBottom: 15,
-},
-sectionTitle: {
-fontSize: 18,
-fontWeight: 'bold',
-},
-searchBox: {
-flexDirection: 'row',
-alignItems: 'center',
-paddingHorizontal: 14,
-borderRadius: 12,
-borderWidth: 1,
-marginBottom: 15,
-},
-searchInput: {
-flex: 1,
-height: 48,
-marginLeft: 10,
-fontSize: 14,
-},
-memberCard: {
-padding: 14,
-borderRadius: 13,
-borderWidth: 1,
-marginBottom: 12,
-},
-memberInfo: {
-flexDirection: 'row',
-alignItems: 'center',
-gap: 10,
-},
-avatar: {
-width: 42,
-height: 42,
-borderRadius: 21,
-alignItems: 'center',
-justifyContent: 'center',
-},
-avatarText: {
-fontSize: 17,
-fontWeight: 'bold',
-},
-memberName: {
-fontSize: 14,
-fontWeight: '600',
-},
-status: {
-fontSize: 12,
-fontWeight: 'bold',
-},
-actionRow: {
-flexDirection: 'row',
-gap: 8,
-marginTop: 14,
-flexWrap: 'wrap',
-},
-actionButton: {
-flexDirection: 'row',
-alignItems: 'center',
-gap: 4,
-paddingHorizontal: 10,
-paddingVertical: 8,
-borderRadius: 8,
-},
-emptyText: {
-textAlign: 'center',
-marginTop: 30,
-},
-});

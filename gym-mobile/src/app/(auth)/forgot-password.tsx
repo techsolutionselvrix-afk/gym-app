@@ -1,27 +1,9 @@
 import { useState } from 'react';
-import {
-  View,
-  Text,
-  TextInput,
-  Pressable,
-  StyleSheet,
-  ScrollView,
-  KeyboardAvoidingView,
-  Platform,
-} from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { Ionicons } from '@expo/vector-icons';
+import { Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { useAppTheme } from '@/context/ThemeContext';
-import { supabase } from '@/lib/supabase';
-
-/** Where Supabase sends the user after they click the reset link. */
-function resetRedirectUrl() {
-  if (Platform.OS === 'web' && typeof window !== 'undefined') {
-    return `${window.location.origin}/reset-password`;
-  }
-  return undefined;
-}
+import { sendPasswordReset } from '@/lib/auth';
+import { Banner, Button, IconWell, Screen, TextField, TopBar, Type } from '@/components/ui/kit';
 
 export default function ForgotPasswordScreen() {
   const { theme } = useAppTheme();
@@ -39,19 +21,9 @@ export default function ForgotPasswordScreen() {
     }
     setSubmitting(true);
     try {
-      const { error: err } = await supabase.auth.resetPasswordForEmail(e, {
-        redirectTo: resetRedirectUrl(),
-      });
-      if (err && !/rate limit/i.test(err.message)) {
-        setError(err.message);
-        return;
-      }
-      if (err) {
-        setError('Too many requests. Wait a few minutes and try again.');
-        return;
-      }
-      // Always show the same confirmation so this can't be used to probe
-      // which emails have accounts.
+      await sendPasswordReset(e);
+      // Same confirmation whether or not the account exists, so this can't be
+      // used to probe which emails are registered.
       setSent(true);
     } catch (e) {
       setError((e as Error).message ?? 'Something went wrong.');
@@ -60,89 +32,57 @@ export default function ForgotPasswordScreen() {
     }
   };
 
+  if (sent) {
+    return (
+      <Screen narrow edges={['top', 'bottom']}>
+        <TopBar backTo="/(auth)/login" />
+        <View style={{ alignItems: 'center', marginTop: 32 }}>
+          <IconWell name="mail-unread-outline" accent size={72} />
+          <Text style={[Type.title1, { color: theme.text, marginTop: 22 }]}>Check your email</Text>
+          <Text style={[Type.body, { color: theme.secondaryText, textAlign: 'center', marginTop: 8 }]}>
+            If an account exists for
+          </Text>
+          <Text style={[Type.headline, { color: theme.text, marginTop: 2 }]}>{email.trim()}</Text>
+          <Text style={[Type.body, { color: theme.secondaryText, textAlign: 'center', marginTop: 2, marginBottom: 30 }]}>
+            we’ve sent a link to reset your password. It expires in one hour.
+          </Text>
+        </View>
+        <Button label="Back to sign in" onPress={() => router.replace('/(auth)/login' as any)} />
+        <Button
+          label="Use a different email"
+          variant="ghost"
+          onPress={() => { setSent(false); setEmail(''); }}
+          style={{ marginTop: 8 }}
+        />
+      </Screen>
+    );
+  }
+
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }} edges={['top', 'bottom']}>
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-          <Pressable onPress={() => router.back()} hitSlop={10} style={{ alignSelf: 'flex-start' }}>
-            <Ionicons name="chevron-back" size={28} color={theme.text} />
-          </Pressable>
+    <Screen narrow edges={['top', 'bottom']}>
+      <TopBar backTo="/(auth)/login" />
 
-          {sent ? (
-            <View style={{ marginTop: 40, alignItems: 'center' }}>
-              <View style={[styles.iconCircle, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                <Ionicons name="mail-outline" size={30} color={theme.primary} />
-              </View>
-              <Text style={[styles.title, { color: theme.text }]}>Check your email</Text>
-              <Text style={[styles.subtitle, { color: theme.secondaryText }]}>
-                If an account exists for {email.trim()}, we've sent a link to reset your password.
-                The link expires in one hour.
-              </Text>
-              <Pressable
-                onPress={() => router.replace('/(auth)/login' as any)}
-                style={[styles.primaryBtn, { backgroundColor: theme.primary, marginTop: 28, alignSelf: 'stretch' }]}
-              >
-                <Text style={{ color: theme.background, fontWeight: '800' }}>Back to login</Text>
-              </Pressable>
-            </View>
-          ) : (
-            <>
-              <Text style={[styles.title, { color: theme.text, marginTop: 28, textAlign: 'left' }]}>
-                Forgot password?
-              </Text>
-              <Text style={[styles.subtitle, { color: theme.secondaryText, textAlign: 'left' }]}>
-                Enter the email you signed up with and we'll send you a reset link.
-              </Text>
+      <IconWell name="key-outline" accent size={52} />
+      <Text style={[Type.title1, { color: theme.text, marginTop: 20 }]}>Reset your password</Text>
+      <Text style={[Type.body, { color: theme.secondaryText, marginTop: 6, marginBottom: 26 }]}>
+        Enter the email you signed up with and we’ll send you a link to choose a new one.
+      </Text>
 
-              <Text style={[styles.label, { color: theme.text }]}>Email address</Text>
-              <TextInput
-                value={email}
-                onChangeText={setEmail}
-                placeholder="you@example.com"
-                placeholderTextColor={theme.secondaryText}
-                autoCapitalize="none"
-                keyboardType="email-address"
-                style={[styles.input, {
-                  color: theme.text, borderColor: theme.border, backgroundColor: theme.inputBackground,
-                }]}
-              />
+      <TextField
+        label="Email"
+        icon="mail-outline"
+        value={email}
+        onChangeText={(t) => { setEmail(t); setError(null); }}
+        placeholder="you@example.com"
+        keyboardType="email-address"
+        autoCapitalize="none"
+        autoComplete="email"
+        onSubmitEditing={submit}
+      />
 
-              {error && (
-                <View style={styles.errorBox}>
-                  <Text style={{ color: '#DC4545', fontSize: 13 }}>{error}</Text>
-                </View>
-              )}
+      {error ? <Banner tone="danger" icon="alert-circle" title={error} /> : null}
 
-              <Pressable
-                onPress={submit}
-                disabled={submitting}
-                style={[styles.primaryBtn, { backgroundColor: theme.primary, opacity: submitting ? 0.6 : 1 }]}
-              >
-                <Text style={{ color: theme.background, fontWeight: '800' }}>
-                  {submitting ? 'Sending…' : 'Send reset link'}
-                </Text>
-              </Pressable>
-            </>
-          )}
-        </ScrollView>
-      </KeyboardAvoidingView>
-    </SafeAreaView>
+      <Button label="Send reset link" onPress={submit} loading={submitting} />
+    </Screen>
   );
 }
-
-const styles = StyleSheet.create({
-  content: { padding: 22, maxWidth: 480, width: '100%', alignSelf: 'center' },
-  iconCircle: {
-    width: 64, height: 64, borderRadius: 32, borderWidth: 1,
-    alignItems: 'center', justifyContent: 'center', marginBottom: 16,
-  },
-  title: { fontSize: 24, fontWeight: '800', textAlign: 'center' },
-  subtitle: { fontSize: 13, marginTop: 8, lineHeight: 19, textAlign: 'center' },
-  label: { fontSize: 12, fontWeight: '700', marginTop: 24, marginBottom: 6 },
-  input: { height: 48, borderRadius: 11, borderWidth: 1, paddingHorizontal: 13, fontSize: 14 },
-  errorBox: {
-    marginTop: 14, padding: 12, borderRadius: 10, borderWidth: 1, borderColor: '#DC4545',
-    backgroundColor: 'rgba(220,69,69,0.08)',
-  },
-  primaryBtn: { marginTop: 22, paddingVertical: 15, borderRadius: 12, alignItems: 'center' },
-});

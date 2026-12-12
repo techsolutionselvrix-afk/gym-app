@@ -1,28 +1,23 @@
-
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
   View,
   Text,
   Pressable,
   ScrollView,
   StyleSheet,
-  useColorScheme,
-  StatusBar,
-  Alert,
   Modal,
 } from 'react-native';
-import { router } from 'expo-router';
-import { Colors } from '@/constants/theme';
-import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { router, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useAppTheme } from '@/context/ThemeContext';
-import { Api, Profile, Attendance, GymHoliday } from '@/lib/api';
+import { Radius } from '@/constants/theme';
+import { Api, Attendance, GymHoliday, MembershipRow, Profile } from '@/lib/api';
+import { ActionTile, Card, Chip, Columns, Screen, IconButton, StatTile } from '@/components/ui/kit';
 
-const prettyGender = (g?: string | null) => {
-  if (!g) return '—';
-  if (g === 'prefer_not_to_say') return 'Prefer not to say';
-  return g.charAt(0).toUpperCase() + g.slice(1);
-};
+const DAY = 86400000;
+// A personal target, not data: the bar chart measures progress against it.
+const WEEKLY_GOAL = 5;
+const WEEK_LETTERS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
 
 const firstName = (full?: string | null, email?: string | null) => {
   const n = (full ?? '').trim();
@@ -31,543 +26,324 @@ const firstName = (full?: string | null, email?: string | null) => {
   return 'there';
 };
 
-export default function MemberDashboard() {
-  const { theme, themeMode } = useAppTheme();
-  const [profile, setProfile] = useState<Profile | null>(null);
+const dayKey = (d: Date) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
 
+export default function MemberDashboard() {
+  const { theme } = useAppTheme();
+  const [profile, setProfile] = useState<Profile | null>(null);
   const [history, setHistory] = useState<Attendance[]>([]);
+  const [memberships, setMemberships] = useState<MembershipRow[]>([]);
   const [holidays, setHolidays] = useState<GymHoliday[]>([]);
   const [notifOpen, setNotifOpen] = useState(false);
 
-  useEffect(() => {
-    let active = true;
-    Promise.all([
-      Api.me().catch(() => null),
-      Api.myAttendance().catch(() => []),
-      Api.listHolidays().catch(() => [] as GymHoliday[]),
-    ])
-      .then(([p, a, h]) => {
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      Promise.all([
+        Api.me().catch(() => null),
+        Api.myAttendance(200).catch(() => [] as Attendance[]),
+        Api.myMemberships().catch(() => [] as MembershipRow[]),
+        Api.listHolidays().catch(() => [] as GymHoliday[]),
+      ]).then(([p, a, m, h]) => {
         if (!active) return;
         if (p) setProfile(p);
         setHistory(a ?? []);
+        setMemberships(m ?? []);
         setHolidays(h ?? []);
       });
-    return () => { active = false; };
-  }, []);
+      return () => { active = false; };
+    }, []),
+  );
+
+  const name = firstName(profile?.full_name, profile?.email);
+
+  const stats = useMemo(() => {
+    const days = new Set(history.map((h) => dayKey(new Date(h.checked_in_at))));
+
+    // Streak: consecutive days ending today — or yesterday, so the streak
+    // doesn't read 0 every morning before the member has checked in.
+    let streak = 0;
+    const cursor = new Date();
+    cursor.setHours(0, 0, 0, 0);
+    if (!days.has(dayKey(cursor))) cursor.setDate(cursor.getDate() - 1);
+    while (days.has(dayKey(cursor))) {
+      streak += 1;
+      cursor.setDate(cursor.getDate() - 1);
+    }
+
+    const now = new Date();
+    const monthVisits = new Set(
+      history
+        .filter((h) => {
+          const d = new Date(h.checked_in_at);
+          return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth();
+        })
+        .map((h) => dayKey(new Date(h.checked_in_at))),
+    ).size;
+
+    // Monday-start week.
+    const monday = new Date(now);
+    monday.setHours(0, 0, 0, 0);
+    monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
+    const today = new Date(now);
+    today.setHours(0, 0, 0, 0);
+    const week = Array.from({ length: 7 }, (_, i) => {
+      const d = new Date(monday);
+      d.setDate(monday.getDate() + i);
+      return {
+        done: days.has(dayKey(d)),
+        future: d.getTime() > today.getTime(),
+        isToday: d.getTime() === today.getTime(),
+      };
+    });
+
+    return {
+      streak,
+      monthVisits,
+      allTime: days.size,
+      week,
+      weekDone: week.filter((w) => w.done).length,
+    };
+  }, [history]);
+
+  const plan = useMemo(() => {
+    const now = Date.now();
+    const active = memberships
+      .filter((m) => m.status === 'active' && new Date(m.end_date).getTime() >= now)
+      .sort((a, b) => new Date(b.end_date).getTime() - new Date(a.end_date).getTime())[0];
+    if (!active) return null;
+    return {
+      name: active.plan_name,
+      daysLeft: Math.max(0, Math.ceil((new Date(active.end_date).getTime() - now) / DAY)),
+    };
+  }, [memberships]);
 
   const upcomingHolidays = useMemo(() => {
     const today = new Date().toISOString().slice(0, 10);
     return holidays.filter((h) => h.date >= today).slice(0, 5);
   }, [holidays]);
 
-  const name = firstName(profile?.full_name, profile?.email);
-  const initial = name.charAt(0).toUpperCase();
-
-  const { attendance, workouts, streak } = useMemo(() => {
-    const now = new Date();
-    const monthKey = `${now.getFullYear()}-${now.getMonth()}`;
-    const monthly = history.filter(h => {
-      const d = new Date(h.checked_in_at);
-      return `${d.getFullYear()}-${d.getMonth()}` === monthKey;
-    });
-    // streak: count consecutive past days (including today) with at least one check-in
-    const daySet = new Set<string>(
-      history.map(h => new Date(h.checked_in_at).toDateString())
-    );
-    let s = 0;
-    const cursor = new Date(); cursor.setHours(0, 0, 0, 0);
-    while (daySet.has(cursor.toDateString())) {
-      s += 1;
-      cursor.setDate(cursor.getDate() - 1);
-    }
-    return { attendance: monthly.length, workouts: history.length, streak: s };
-  }, [history]);
-
-  const stats = [
-    { label: 'This month', value: String(attendance).padStart(2, '0'), icon: '📅' },
-    { label: 'All time', value: String(workouts).padStart(2, '0'), icon: '💪' },
-    { label: 'Day Streak', value: String(streak).padStart(2, '0'), icon: '🔥' },
-  ];
-
   return (
-    <SafeAreaView style={{ flex: 1 }} edges={['top', 'bottom']}>
-    <View style={[styles.screen, { backgroundColor: theme.background }]}>
-      <StatusBar
-        barStyle={themeMode === 'dark' ? 'light-content' : 'dark-content'}
-      />
+    <Screen>
+      {/* Header */}
+      <View style={styles.header}>
+        <Pressable
+          onPress={() => router.push('/(member)/profile' as any)}
+          style={[styles.avatar, { borderColor: theme.primary, backgroundColor: theme.card }]}
+        >
+          <Text style={[styles.avatarText, { color: theme.primary }]}>
+            {name.charAt(0).toUpperCase()}
+          </Text>
+        </Pressable>
+        <View style={{ flex: 1 }}>
+          <Text style={[styles.welcome, { color: theme.secondaryText }]}>Welcome back</Text>
+          <Text style={[styles.hello, { color: theme.text }]} numberOfLines={1}>
+            Hello, {name}
+          </Text>
+        </View>
+        <IconButton
+          icon="notifications-outline"
+          badge={upcomingHolidays.length > 0}
+          onPress={() => setNotifOpen(true)}
+          accessibilityLabel="Notifications"
+        />
+      </View>
 
-      <ScrollView
-        showsVerticalScrollIndicator={false}
-        contentContainerStyle={styles.scrollContent}
-      >
-        {/* Header */}
-        <View style={styles.header}>
-          <View>
-            <Text style={[styles.brand, { color: theme.primary }]}>
-              GYMSYNC
+      <Columns>
+        {/* Streak hero */}
+        <Card style={styles.hero}>
+          {/* Decorative glow behind the flame orb */}
+          <View style={[styles.glow, { backgroundColor: theme.primary }]} />
+          <View style={[styles.orb, { backgroundColor: theme.primarySoft, borderColor: theme.primarySoft }]}>
+            <Ionicons name="flame" size={34} color={theme.primary} />
+          </View>
+
+          <View style={styles.heroLabelRow}>
+            <Ionicons name="flame-outline" size={14} color={theme.primary} />
+            <Text style={[styles.heroLabel, { color: theme.text }]}>Current streak</Text>
+          </View>
+          <View style={styles.heroValueRow}>
+            <Text style={[styles.heroValue, { color: theme.text }]}>{stats.streak}</Text>
+            <Text style={[styles.heroUnit, { color: theme.secondaryText }]}>
+              {stats.streak === 1 ? 'day' : 'days'}
             </Text>
-            <Text style={[styles.greeting, { color: theme.text }]}>
-              Hello, {name}! 👋
-            </Text>
-            <Text style={[styles.subtitle, { color: theme.secondaryText }]}>
-              Ready for today's workout?
-            </Text>
-            {profile?.gender && (
-              <Text style={[styles.subtitle, { color: theme.secondaryText, marginTop: 2, fontSize: 12 }]}>
-                Gender: {prettyGender(profile.gender)}
-              </Text>
+          </View>
+          <View style={styles.chipRow}>
+            <Chip
+              icon="checkmark"
+              label={`${stats.monthVisits} check-in${stats.monthVisits === 1 ? '' : 's'}`}
+            />
+            {plan ? (
+              <Chip accent label={`${plan.daysLeft} day${plan.daysLeft === 1 ? '' : 's'} left on plan`} />
+            ) : (
+              <Pressable onPress={() => router.push('/(member)/membership' as any)}>
+                <Chip label="No active plan · Subscribe" icon="alert-circle-outline" />
+              </Pressable>
             )}
           </View>
+        </Card>
 
-          <View style={styles.headerActions}>
-            <Pressable
-              style={[
-                styles.notificationButton,
-                { backgroundColor: theme.card, borderWidth: 1, borderColor: theme.border },
-              ]}
-              onPress={() => setNotifOpen(true)}
-              accessibilityLabel="Notifications"
-            >
-              <Ionicons name="notifications-outline" size={24} color={theme.text} />
-              {upcomingHolidays.length > 0 && <View style={styles.notificationDot} />}
-            </Pressable>
-
-            <Pressable
-              style={[styles.profile, { backgroundColor: theme.inputBackground }]}
-              onPress={() => router.push('/(member)/profile')}
-              accessibilityLabel="Profile"
-            >
-              <Text style={[styles.profileText, { color: theme.primary }]}>
-                {initial}
-              </Text>
-            </Pressable>
-          </View>
-        </View>
-
-        {/* Membership badge */}
-        <View
-          style={[
-            styles.membershipBadge,
-            { backgroundColor: theme.inputBackground },
-          ]}
-        >
-          <Text style={{ fontSize: 20 }}>🏆</Text>
-          <View style={{ flex: 1 }}>
-            <Text style={[styles.badgeTitle, { color: theme.text }]}>
-              Active Member
-            </Text>
-            <Text style={[styles.badgeSubtitle, { color: theme.secondaryText }]}>
-              Keep showing up. Keep growing.
-            </Text>
-          </View>
-          <Text style={[styles.badgeArrow, { color: theme.primary }]}>→</Text>
-        </View>
-
-        {/* QR Scan Card */}
-        <View style={[styles.scanCard, { backgroundColor: theme.primary }]}>
-          <View style={styles.scanTop}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.scanLabel}>DAILY ATTENDANCE</Text>
-              <Text style={styles.scanTitle}>Scan & Check In</Text>
-              <Text style={styles.scanDescription}>
-                Scan your gym's QR code to mark attendance.
-              </Text>
+        {/* Weekly goal */}
+        <Card style={{ flexGrow: 1 }}>
+          <View style={styles.goalHeader}>
+            <View style={styles.goalTitleRow}>
+              <Ionicons name="locate-outline" size={15} color={theme.secondaryText} />
+              <Text style={[styles.goalTitle, { color: theme.text }]}>Weekly goal</Text>
             </View>
-
-            <Text style={styles.scanEmoji}>📷</Text>
+            <Text style={{ color: theme.secondaryText, fontSize: 12, fontWeight: '700' }}>
+              <Text style={{ color: theme.primary }}>{stats.weekDone}</Text> / {WEEKLY_GOAL} days
+            </Text>
+          </View>
+          <View style={styles.bars}>
+            {stats.week.map((w, i) => (
+              <View key={i} style={styles.barCol}>
+                <View
+                  style={[
+                    styles.bar,
+                    {
+                      height: w.done ? 30 : w.future ? 12 : 18,
+                      backgroundColor: w.done
+                        ? theme.primary
+                        : w.future
+                        ? theme.elevated
+                        : theme.border,
+                    },
+                  ]}
+                />
+                <Text
+                  style={{
+                    color: w.isToday ? theme.text : theme.secondaryText,
+                    fontSize: 10,
+                    fontWeight: w.isToday ? '800' : '500',
+                    marginTop: 6,
+                  }}
+                >
+                  {WEEK_LETTERS[i]}
+                </Text>
+              </View>
+            ))}
+          </View>
+        </Card>
+      </Columns>
+      <View style={{ marginTop: 12 }}>
+        <Columns>
+          {/* Stats */}
+          <View style={styles.row}>
+            <StatTile icon="pulse-outline" value={stats.allTime} label="Visits all time" />
+            <StatTile icon="calendar-outline" value={stats.monthVisits} label="This month" />
           </View>
 
-          <Pressable
-            style={({ pressed }) => [
-              styles.scanButton,
-              pressed && styles.pressed,
-            ]}
-            onPress={() => router.push('/(member)/scan')}
-          >
-            <Text style={[styles.scanButtonText, { color: theme.primary }]}>
-              ▦   Scan QR Code
-            </Text>
-          </Pressable>
-        </View>
+          {/* Shortcuts */}
+          <View style={styles.row}>
+            <ActionTile
+              accent
+              icon="qr-code-outline"
+              label="QR check-in"
+              onPress={() => router.push('/(member)/scan' as any)}
+            />
+            <ActionTile
+              icon="calendar-clear-outline"
+              label="Calendar"
+              onPress={() => router.push('/(member)/calendar' as any)}
+            />
+            <ActionTile
+              icon="nutrition-outline"
+              label="Diet plan"
+              onPress={() => router.push('/(member)/diet-plan' as any)}
+            />
+          </View>
+        </Columns>
+      </View>
 
-        {/* Quick actions */}
-        <Text style={[styles.sectionTitle, { color: theme.text }]}>
-          Quick Access
-        </Text>
-
-        <View style={styles.quickActions}>
-          <Pressable
-            style={[styles.quickCard, { backgroundColor: theme.card, borderColor: theme.border }]}
-            onPress={() => router.push('/(member)/attendance' as any)}
-          >
-            <Text style={styles.quickIcon}>📅</Text>
-            <Text style={[styles.quickTitle, { color: theme.text }]}>
-              Attendance
-            </Text>
-          </Pressable>
-
-          <Pressable
-            style={[styles.quickCard, { backgroundColor: theme.card, borderColor: theme.border }]}
-            onPress={() => router.push('/(member)/diet-plan')}
-          >
-            <Text style={styles.quickIcon}>🥗</Text>
-            <Text style={[styles.quickTitle, { color: theme.text }]}>
-              Diet Plan
-            </Text>
-          </Pressable>
-
-          <Pressable
-            style={[styles.quickCard, { backgroundColor: theme.card, borderColor: theme.border }]}
-           onPress={() => router.push('/(member)/membership')}
-          >
-            <Text style={styles.quickIcon}>💳</Text>
-            <Text style={[styles.quickTitle, { color: theme.text }]}>
-              Membership
-            </Text>
-          </Pressable>
-
-          <Pressable
-            style={[styles.quickCard, { backgroundColor: theme.card, borderColor: theme.border }]}
-            onPress={() => router.push('/(member)/calendar' as any)}
-          >
-            <Text style={styles.quickIcon}>📆</Text>
-            <Text style={[styles.quickTitle, { color: theme.text }]}>
-              Calendar
-            </Text>
-          </Pressable>
-        </View>
-
-        {/* Statistics */}
-        <Text style={[styles.sectionTitle, { color: theme.text }]}>
-          Your Activity
-        </Text>
-
-        <View style={styles.statsRow}>
-          {stats.map((stat) => (
-            <View
-              key={stat.label}
-              style={[
-                styles.statCard,
-                { backgroundColor: theme.card, borderColor: theme.border },
-              ]}
-            >
-              <Text style={styles.statIcon}>{stat.icon}</Text>
-              <Text style={[styles.statValue, { color: theme.text }]}>
-                {stat.value}
-              </Text>
-              <Text style={[styles.statLabel, { color: theme.secondaryText }]}>
-                {stat.label}
-              </Text>
-            </View>
-          ))}
-        </View>
-
-        <Text style={[styles.note, { color: theme.secondaryText }]}>
-          Your fitness journey starts with one step. 💚
-        </Text>
-      </ScrollView>
-
+      {/* Notifications */}
       <Modal visible={notifOpen} transparent animationType="fade" onRequestClose={() => setNotifOpen(false)}>
-        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'center', padding: 24 }}>
-          <View style={{ backgroundColor: theme.card, borderColor: theme.border, borderWidth: 1, borderRadius: 18, padding: 24 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 14 }}>
-              <Ionicons name="notifications-outline" size={22} color={theme.text} />
-              <Text style={{ color: theme.text, fontSize: 18, fontWeight: '800' }}>Notifications</Text>
+        <View style={styles.backdrop}>
+          <View style={[styles.sheet, { backgroundColor: theme.card }]}>
+            <View style={styles.sheetHeader}>
+              <Ionicons name="notifications-outline" size={20} color={theme.text} />
+              <Text style={[styles.sheetTitle, { color: theme.text }]}>Notifications</Text>
             </View>
+
             {upcomingHolidays.length === 0 ? (
-              <Text style={{ color: theme.secondaryText, fontSize: 14, lineHeight: 20, marginBottom: 20 }}>
+              <Text style={{ color: theme.secondaryText, fontSize: 13, lineHeight: 19, marginBottom: 18 }}>
                 You're all caught up. We'll let you know when there's something new.
               </Text>
             ) : (
               <ScrollView style={{ maxHeight: 320, marginBottom: 14 }} showsVerticalScrollIndicator={false}>
                 {upcomingHolidays.map((h) => (
-                  <View
-                    key={h.id}
-                    style={{
-                      padding: 12, borderRadius: 11, borderWidth: 1,
-                      borderColor: theme.border, marginBottom: 8,
-                      backgroundColor: theme.background,
-                    }}
-                  >
-                    <Text style={{ color: '#DC4545', fontSize: 10, fontWeight: '800', marginBottom: 4 }}>
+                  <View key={h.id} style={[styles.notice, { backgroundColor: theme.elevated }]}>
+                    <Text style={{ color: theme.danger, fontSize: 10, fontWeight: '800', marginBottom: 4 }}>
                       GYM CLOSED · {h.date}
                     </Text>
                     <Text style={{ color: theme.text, fontWeight: '700', fontSize: 14 }}>{h.title}</Text>
-                    {h.description && (
+                    {h.description ? (
                       <Text style={{ color: theme.secondaryText, fontSize: 12, marginTop: 4 }}>
                         {h.description}
                       </Text>
-                    )}
+                    ) : null}
                   </View>
                 ))}
               </ScrollView>
             )}
-            <View style={{ flexDirection: 'row', gap: 10 }}>
-              <Pressable
+
+            <View style={styles.row}>
+              <ActionTile
+                icon="calendar-clear-outline"
+                label="Open calendar"
                 onPress={() => { setNotifOpen(false); router.push('/(member)/calendar' as any); }}
-                style={{ flex: 1, backgroundColor: theme.card, borderColor: theme.border, borderWidth: 1, borderRadius: 11, paddingVertical: 12, alignItems: 'center' }}
-              >
-                <Text style={{ color: theme.text, fontWeight: '700' }}>Open calendar</Text>
-              </Pressable>
-              <Pressable
-                onPress={() => setNotifOpen(false)}
-                style={{ flex: 1, backgroundColor: theme.primary, borderRadius: 11, paddingVertical: 12, alignItems: 'center' }}
-              >
-                <Text style={{ color: theme.background, fontWeight: '800' }}>Close</Text>
-              </Pressable>
+              />
+              <ActionTile accent icon="close" label="Close" onPress={() => setNotifOpen(false)} />
             </View>
           </View>
         </View>
       </Modal>
-    </View>
-    </SafeAreaView>
+    </Screen>
   );
 }
+
 const styles = StyleSheet.create({
-  screen: {
-    flex: 1,
+  header: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 18 },
+  avatar: {
+    width: 42, height: 42, borderRadius: Radius.pill, borderWidth: 1.5,
+    alignItems: 'center', justifyContent: 'center',
   },
-  scrollContent: {
-    paddingHorizontal: 20,
-    paddingTop: 20,
-    paddingBottom: 24,
-  },
-  header: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 24,
-  },
-  headerActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  brand: {
-    fontSize: 14,
-    fontWeight: '800',
-    letterSpacing: 2,
-    marginBottom: 8,
-  },
-  greeting: {
-    fontSize: 25,
-    fontWeight: '800',
-  },
-  subtitle: {
-    fontSize: 13,
-    marginTop: 6,
-  },
-  profile: {
-    width: 46,
-    height: 46,
-    borderRadius: 23,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  profileText: {
-    fontSize: 18,
-    fontWeight: '800',
-  },
-  membershipBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    padding: 16,
-    borderRadius: 18,
-    marginBottom: 22,
-  },
-  badgeTitle: {
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  badgeSubtitle: {
-    fontSize: 12,
-    marginTop: 4,
-  },
-  badgeArrow: {
-    fontSize: 24,
-    fontWeight: '600',
-  },
-  scanCard: {
-    padding: 20,
-    borderRadius: 22,
-    marginBottom: 26,
-  },
-  scanTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 20,
-  },
-  scanLabel: {
-    color: '#E0EDE3',
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 1.5,
-    marginBottom: 10,
-  },
-  scanTitle: {
-    color: '#FFFFFF',
-    fontSize: 23,
-    fontWeight: '800',
-    marginBottom: 8,
-  },
-  scanDescription: {
-    color: '#E0EDE3',
-    fontSize: 13,
-    lineHeight: 20,
-  },
-  scanEmoji: {
-    fontSize: 38,
-    marginLeft: 10,
-  },
-  scanButton: {
-    backgroundColor: '#FFFFFF',
-    paddingVertical: 15,
-    borderRadius: 12,
-    alignItems: 'center',
-  },
-  scanButtonText: {
-    fontSize: 14,
-    fontWeight: '800',
-  },
-  pressed: {
-    opacity: 0.75,
-    transform: [{ scale: 0.98 }],
-  },
-  sectionTitle: {
-    fontSize: 18,
-    fontWeight: '800',
-    marginBottom: 14,
-  },
-  quickActions: {
-    flexDirection: 'row',
-    gap: 10,
-    marginBottom: 26,
-  },
-  quickCard: {
-    flex: 1,
-    minHeight: 112,
-    padding: 12,
-    borderRadius: 16,
-    borderWidth: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  quickIcon: {
-    fontSize: 25,
-    marginBottom: 10,
-  },
-  quickTitle: {
-    fontSize: 11,
-    fontWeight: '700',
-    textAlign: 'center',
-  },
-  statsRow: {
-    flexDirection: 'row',
-    gap: 10,
-    marginBottom: 20,
-  },
-  statCard: {
-    flex: 1,
-    paddingVertical: 16,
-    paddingHorizontal: 6,
-    borderRadius: 16,
-    borderWidth: 1,
-    alignItems: 'center',
-  },
-  statIcon: {
-    fontSize: 21,
-    marginBottom: 8,
-  },
-  statValue: {
-    fontSize: 23,
-    fontWeight: '800',
-  },
-  statLabel: {
-    fontSize: 10,
-    marginTop: 5,
-    textAlign: 'center',
-  },
-  note: {
-    fontSize: 12,
-    textAlign: 'center',
-    marginTop: 4,
-    marginBottom: 12,
-  },
-  bottomNav: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-around',
-    borderTopWidth: 1,
-    paddingTop: 10,
-    paddingBottom: 8,
-    paddingHorizontal: 4,
-  },
-  navItem: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 4,
-  },
-  navIcon: {
-    fontSize: 22,
-  },
-  navLabel: {
-    fontSize: 9,
-    fontWeight: '600',
-  },
-  centerNavItem: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: -24,
-  },
-  centerScanButton: {
-    width: 54,
-    height: 54,
-    borderRadius: 27,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 4,
-    borderColor: '#FFFFFF',
-  },
-  centerScanIcon: {
-    color: '#FFFFFF',
-    fontSize: 25,
-    fontWeight: '800',
-  },
+  avatarText: { fontSize: 16, fontWeight: '800' },
+  welcome: { fontSize: 12, fontWeight: '500' },
+  hello: { fontSize: 20, fontWeight: '800', letterSpacing: -0.3, marginTop: 1 },
 
-  headerRight: {
-  flexDirection: 'row',
-  alignItems: 'center',
-  gap: 10,
-},
+  hero: { overflow: 'hidden', paddingVertical: 20, minHeight: 168 },
+  glow: {
+    position: 'absolute', right: -70, top: -40, width: 220, height: 220,
+    borderRadius: Radius.pill, opacity: 0.08,
+  },
+  orb: {
+    position: 'absolute', right: 18, top: 34, width: 84, height: 84,
+    borderRadius: Radius.pill, borderWidth: 10, alignItems: 'center', justifyContent: 'center',
+  },
+  heroLabelRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  heroLabel: { fontSize: 12, fontWeight: '700' },
+  heroValueRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 6, marginTop: 6 },
+  heroValue: { fontSize: 52, fontWeight: '900', letterSpacing: -2, lineHeight: 56 },
+  heroUnit: { fontSize: 16, fontWeight: '700', marginBottom: 8 },
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 14 },
 
+  goalHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  goalTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  goalTitle: { fontSize: 13, fontWeight: '700' },
+  bars: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, marginTop: 16, height: 52 },
+  barCol: { flex: 1, alignItems: 'center', justifyContent: 'flex-end' },
+  bar: { width: '100%', borderRadius: 6 },
 
-notificationButton: {
-  width: 44,
-  height: 44,
-  borderRadius: 24,
-  alignItems: 'center',
-  justifyContent: 'center',
-  position: 'relative',
-  marginLeft:80,
-  
-},
+  row: { flexDirection: 'row', gap: 12, marginBottom: 12 },
 
-
-notificationDot: {
-  position: 'absolute',
-  top: 8,
-  right: 9,
-  width: 8,
-  height: 8,
-  borderRadius: 4,
-  backgroundColor: '#EF4444',
-  borderWidth: 1,
-  borderColor: '#FFFFFF',
-},
+  backdrop: {
+    flex: 1, backgroundColor: 'rgba(0,0,0,0.65)', justifyContent: 'center', padding: 22,
+  },
+  sheet: {
+    borderRadius: Radius.lg, padding: 20,
+    maxWidth: 440, width: '100%', alignSelf: 'center',
+  },
+  sheetHeader: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 14 },
+  sheetTitle: { fontSize: 17, fontWeight: '800' },
+  notice: { padding: 12, borderRadius: Radius.md, marginBottom: 8 },
 });
-
-
-

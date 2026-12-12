@@ -3,6 +3,8 @@ import logging
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.responses import JSONResponse
+from starlette.middleware.base import BaseHTTPMiddleware
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
@@ -20,6 +22,7 @@ from app.routers import (
     members,
     memberships,
     onboarding,
+    payments,
     plans,
 )
 
@@ -42,6 +45,21 @@ def create_app() -> FastAPI:
     limiter = Limiter(key_func=get_remote_address, default_limits=[settings.rate_limit_default])
     app.state.limiter = limiter
     app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+    # ---- Unhandled errors ----
+    # Starlette's ServerErrorMiddleware sits OUTSIDE CORSMiddleware, so a 500
+    # raised in a route reaches the browser with no Access-Control-Allow-Origin
+    # and shows up as a misleading CORS failure. Registering this first makes it
+    # the innermost middleware, so its response still passes back through CORS.
+    async def _catch_unhandled(request: Request, call_next):
+        try:
+            return await call_next(request)
+        except Exception as exc:  # noqa: BLE001 - deliberately broad
+            log.exception("Unhandled error on %s %s", request.method, request.url.path)
+            message = "Internal server error" if settings.is_prod else repr(exc)
+            return JSONResponse(status_code=500, content={"error": {"code": 500, "message": message}})
+
+    app.add_middleware(BaseHTTPMiddleware, dispatch=_catch_unhandled)
 
     # ---- CORS ----
     app.add_middleware(
@@ -82,6 +100,7 @@ def create_app() -> FastAPI:
     app.include_router(classes.router)
     app.include_router(holidays.router)
     app.include_router(onboarding.router)
+    app.include_router(payments.router)
 
     @app.get("/")
     def root():

@@ -1,305 +1,221 @@
-import { useCallback, useEffect, useState } from 'react';
-import {
-  View,
-  Text,
-  StyleSheet,
-  ScrollView,
-  Pressable,
-  Modal,
-  TextInput,
-  Alert,
-  ActivityIndicator,
-} from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { Ionicons } from '@expo/vector-icons';
-import { router } from 'expo-router';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
 import { useAppTheme } from '@/context/ThemeContext';
-import { Api, ApiError, Plan, Profile } from '@/lib/api';
+import { Api, ApiError, Plan } from '@/lib/api';
+import {
+  Banner,
+  Button,
+  Card,
+  ChoiceChips,
+  EmptyState,
+  FieldLabel,
+  IconButton,
+  Loading,
+  Screen,
+  Segmented,
+  Sheet,
+  StatusPill,
+  TextField,
+  TopBar,
+  Type,
+} from '@/components/ui/kit';
 
-const durationLabel = (days: number) =>
-  days === 30 ? '1 Month' : days === 90 ? '3 Months' : days === 180 ? '6 Months' : days === 365 ? '12 Months' : `${days} days`;
-const priceStr = (p: Plan) => {
-  const sym = p.currency === 'INR' ? '₹' : (p.currency ?? '') + ' ';
-  return `${sym}${(p.price_cents / 100).toLocaleString()}`;
+type DurationKey = 30 | 90 | 180 | 365 | 'custom';
+
+const DURATIONS: { key: DurationKey; label: string }[] = [
+  { key: 30, label: 'Monthly' },
+  { key: 90, label: 'Quarterly' },
+  { key: 180, label: 'Half-yearly' },
+  { key: 365, label: 'Yearly' },
+  { key: 'custom', label: 'Custom' },
+];
+
+const durationLabel = (days: number) => {
+  if (days === 30) return '1 month';
+  if (days === 90) return '3 months';
+  if (days === 180) return '6 months';
+  if (days === 365) return '12 months';
+  if (days % 30 === 0) return `${days / 30} months`;
+  return `${days} days`;
 };
 
-const DURATIONS: { label: string; days: number }[] = [
-  { label: 'Monthly', days: 30 },
-  { label: 'Quarterly', days: 90 },
-  { label: 'Half-Yearly', days: 180 },
-  { label: 'Yearly', days: 365 },
-];
+const price = (p: Plan) => {
+  const sym = p.currency === 'INR' ? '₹' : `${p.currency ?? ''} `;
+  return `${sym}${(p.price_cents / 100).toLocaleString('en-IN')}`;
+};
 
 export default function OwnerPlansScreen() {
   const { theme } = useAppTheme();
-  const [profile, setProfile] = useState<Profile | null>(null);
+  const [gymId, setGymId] = useState<string | null>(null);
   const [plans, setPlans] = useState<Plan[]>([]);
   const [loading, setLoading] = useState(true);
-  const [modalOpen, setModalOpen] = useState(false);
+  const [tab, setTab] = useState<'active' | 'paused'>('active');
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [name, setName] = useState('');
-  const [price, setPrice] = useState('');
-  const [days, setDays] = useState<number>(30);
-  const [customMode, setCustomMode] = useState(false);
-  const [customMonths, setCustomMonths] = useState('');
+  const [amount, setAmount] = useState('');
+  const [duration, setDuration] = useState<DurationKey>(30);
+  const [months, setMonths] = useState('');
+  const [errors, setErrors] = useState<Record<string, string>>({});
 
   const load = useCallback(async () => {
-    setLoading(true);
     const me = await Api.me().catch(() => null);
-    setProfile(me);
+    setGymId(me?.gym_id ?? null);
     if (me?.gym_id) {
-      const rows = await Api.listPlans(me.gym_id).catch(() => [] as Plan[]);
+      // Include paused plans, otherwise a paused plan vanishes and can't be reactivated.
+      const rows = await Api.listPlans(me.gym_id, { includePaused: true }).catch(() => [] as Plan[]);
       setPlans(rows ?? []);
-    } else {
-      setPlans([]);
     }
     setLoading(false);
   }, []);
 
   useEffect(() => { load(); }, [load]);
 
+  const { active, paused } = useMemo(() => ({
+    active: plans.filter((p) => p.active),
+    paused: plans.filter((p) => !p.active),
+  }), [plans]);
+
+  const clearErr = (k: string) => setErrors((p) => (p[k] ? { ...p, [k]: '' } : p));
+
   const addPlan = async () => {
-    if (!profile?.gym_id) return Alert.alert('No gym', 'Your account has no gym attached yet.');
-    if (!name.trim() || !price.trim()) {
-      return Alert.alert('Missing details', 'Enter a name and price.');
+    if (!gymId) return;
+    const next: Record<string, string> = {};
+    if (name.trim().length < 2) next.name = 'Give the plan a name.';
+    const value = Number(amount);
+    if (!amount.trim() || !isFinite(value) || value <= 0) next.amount = 'Enter a price above 0.';
+    let days = typeof duration === 'number' ? duration : 0;
+    if (duration === 'custom') {
+      const m = Number(months);
+      if (!Number.isInteger(m) || m < 1 || m > 120) next.months = 'Enter 1 to 120 months.';
+      else days = m * 30;
     }
-    const amount = Number(price);
-    if (!isFinite(amount) || amount <= 0) {
-      return Alert.alert('Invalid price', 'Enter a positive number.');
-    }
-    let finalDays = days;
-    if (customMode) {
-      const m = Number(customMonths);
-      if (!Number.isInteger(m) || m <= 0 || m > 120) {
-        return Alert.alert('Invalid duration', 'Enter a whole number of months between 1 and 120.');
-      }
-      finalDays = m * 30;
-    }
+    setErrors(next);
+    if (Object.keys(next).length) return;
+
     setSaving(true);
     try {
       const created = await Api.createPlan({
-        gym_id: profile.gym_id,
+        gym_id: gymId,
         name: name.trim(),
-        price_cents: Math.round(amount * 100),
-        duration_days: finalDays,
+        price_cents: Math.round(value * 100),
+        duration_days: days,
         currency: 'INR',
         active: true,
-      } as any);
+      } as Partial<Plan>);
       setPlans((prev) => [...prev, created]);
-      setName(''); setPrice(''); setDays(30);
-      setCustomMode(false); setCustomMonths('');
-      setModalOpen(false);
+      setName(''); setAmount(''); setDuration(30); setMonths(''); setErrors({});
+      setOpen(false);
+      setTab('active');
     } catch (e) {
-      const msg = e instanceof ApiError ? e.message : (e as Error).message;
-      Alert.alert('Could not add plan', msg || 'Please try again.');
+      setErrors({ form: e instanceof ApiError ? e.message : (e as Error).message });
     } finally {
       setSaving(false);
     }
   };
 
   const toggle = async (p: Plan) => {
+    setBusyId(p.id);
+    setError(null);
     try {
-      const updated = await Api.updatePlan(p.id, { active: !p.active } as any);
+      const updated = await Api.updatePlan(p.id, { active: !p.active } as Partial<Plan>);
       setPlans((prev) => prev.map((x) => (x.id === p.id ? updated : x)));
     } catch (e) {
-      const msg = e instanceof ApiError ? e.message : (e as Error).message;
-      Alert.alert('Could not update plan', msg || 'Please try again.');
+      setError(e instanceof ApiError ? e.message : (e as Error).message);
+    } finally {
+      setBusyId(null);
     }
   };
 
+  const list = tab === 'active' ? active : paused;
+
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: theme.background }]} edges={['top']}>
-      <View style={styles.header}>
-        <Pressable onPress={() => router.back()} hitSlop={10}>
-          <Ionicons name="chevron-back" size={28} color={theme.text} />
-        </Pressable>
-        <Text style={[styles.title, { color: theme.text }]}>Membership Plans</Text>
-        <Pressable
-          onPress={() => setModalOpen(true)}
-          style={[styles.addBtn, { backgroundColor: theme.primary }]}
-        >
-          <Ionicons name="add" size={18} color={theme.background} />
-          <Text style={{ color: theme.background, fontWeight: '800', fontSize: 13 }}>New</Text>
-        </Pressable>
-      </View>
+    <Screen>
+      <TopBar
+        title="Membership plans"
+        backTo="/(admin)/more"
+        right={<IconButton icon="add" accent onPress={() => setOpen(true)} accessibilityLabel="New plan" />}
+      />
 
-      <ScrollView showsVerticalScrollIndicator={false}>
-        <Text style={[styles.hint, { color: theme.secondaryText }]}>
-          Add regular plans (Monthly, Yearly) or festive offers (Diwali discount, New Year special).
-          Members see only plans you mark as active.
-        </Text>
+      <Text style={[Type.caption, { color: theme.secondaryText, marginBottom: 14 }]}>
+        Members only see active plans. Use any name for festive offers — e.g. “Diwali special”.
+      </Text>
 
-        {loading && <ActivityIndicator color={theme.primary} style={{ marginTop: 30 }} />}
+      {error ? <Banner tone="danger" icon="alert-circle" title={error} onPress={() => setError(null)} /> : null}
 
-        {!loading && plans.length === 0 && (
-          <View style={[styles.emptyCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-            <Ionicons name="pricetags-outline" size={44} color={theme.secondaryText} />
-            <Text style={[styles.emptyTitle, { color: theme.text }]}>No plans yet</Text>
-            <Text style={[styles.emptySub, { color: theme.secondaryText }]}>
-              Tap "New" to create your first plan.
-            </Text>
-          </View>
-        )}
+      <Segmented
+        options={[
+          { key: 'active', label: 'Active', count: active.length },
+          { key: 'paused', label: 'Paused', count: paused.length },
+        ]}
+        value={tab}
+        onChange={setTab}
+      />
 
-        {plans.map((p) => (
-          <View
-            key={p.id}
-            style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border, opacity: p.active ? 1 : 0.6 }]}
-          >
-            <View style={{ flex: 1, gap: 4 }}>
-              <Text style={{ color: theme.text, fontWeight: '800', fontSize: 16 }}>{p.name}</Text>
-              <Text style={{ color: theme.secondaryText, fontSize: 12 }}>{durationLabel(p.duration_days)}</Text>
-              <Text style={{ color: theme.text, fontWeight: '700', marginTop: 4 }}>{priceStr(p)}</Text>
-            </View>
-            <Pressable
-              onPress={() => toggle(p)}
-              style={[
-                styles.toggleBtn,
-                { backgroundColor: p.active ? 'rgba(220,60,60,0.12)' : 'rgba(60,180,110,0.12)', borderColor: p.active ? '#DC4545' : '#16A34A' },
-              ]}
-            >
-              <Text style={{ color: p.active ? '#DC4545' : '#16A34A', fontSize: 12, fontWeight: '800' }}>
-                {p.active ? 'Pause' : 'Activate'}
+      {loading ? (
+        <Loading />
+      ) : list.length === 0 ? (
+        <EmptyState
+          icon="pricetags-outline"
+          title={tab === 'active' ? 'No active plans' : 'No paused plans'}
+          body={tab === 'active' ? 'Create a plan so members can subscribe.' : 'Plans you pause show up here.'}
+          action={tab === 'active' ? <Button label="New plan" icon="add" onPress={() => setOpen(true)} /> : undefined}
+        />
+      ) : (
+        list.map((p) => (
+          <Card key={p.id} style={styles.plan}>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={[Type.headline, { color: theme.text }]} numberOfLines={1}>{p.name}</Text>
+              <Text style={[Type.caption, { color: theme.secondaryText, marginTop: 3 }]}>
+                {durationLabel(p.duration_days)}
               </Text>
-            </Pressable>
-          </View>
-        ))}
-
-        <View style={{ height: 30 }} />
-      </ScrollView>
-
-      <Modal visible={modalOpen} transparent animationType="fade" onRequestClose={() => setModalOpen(false)}>
-        <View style={styles.modalBackdrop}>
-          <View style={[styles.modalCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-            <Text style={[styles.modalTitle, { color: theme.text }]}>New Plan</Text>
-
-            <Text style={[styles.label, { color: theme.text }]}>Plan name</Text>
-            <TextInput
-              value={name}
-              onChangeText={setName}
-              placeholder="e.g. Diwali Special"
-              placeholderTextColor={theme.secondaryText}
-              style={[styles.input, { color: theme.text, borderColor: theme.border, backgroundColor: theme.inputBackground }]}
-            />
-
-            <Text style={[styles.label, { color: theme.text }]}>Price (₹)</Text>
-            <TextInput
-              value={price}
-              onChangeText={setPrice}
-              keyboardType="numeric"
-              placeholder="999"
-              placeholderTextColor={theme.secondaryText}
-              style={[styles.input, { color: theme.text, borderColor: theme.border, backgroundColor: theme.inputBackground }]}
-            />
-
-            <Text style={[styles.label, { color: theme.text }]}>Duration</Text>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4 }}>
-              {DURATIONS.map((d) => {
-                const on = !customMode && days === d.days;
-                return (
-                  <Pressable
-                    key={d.days}
-                    onPress={() => { setCustomMode(false); setDays(d.days); }}
-                    style={{
-                      paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10, borderWidth: 1,
-                      backgroundColor: on ? theme.primary : theme.card,
-                      borderColor: on ? theme.primary : theme.border,
-                    }}
-                  >
-                    <Text style={{ color: on ? theme.background : theme.text, fontSize: 12, fontWeight: '700' }}>
-                      {d.label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-              <Pressable
-                onPress={() => setCustomMode(true)}
-                style={{
-                  paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10, borderWidth: 1,
-                  backgroundColor: customMode ? theme.primary : theme.card,
-                  borderColor: customMode ? theme.primary : theme.border,
-                }}
-              >
-                <Text style={{ color: customMode ? theme.background : theme.text, fontSize: 12, fontWeight: '700' }}>
-                  Custom
-                </Text>
-              </Pressable>
+              <Text style={[Type.title2, { color: p.active ? theme.primary : theme.text, marginTop: 10 }]}>
+                {price(p)}
+              </Text>
             </View>
-
-            {customMode && (
-              <>
-                <Text style={[styles.label, { color: theme.text }]}>Number of months</Text>
-                <TextInput
-                  value={customMonths}
-                  onChangeText={setCustomMonths}
-                  keyboardType="numeric"
-                  placeholder="e.g. 2"
-                  placeholderTextColor={theme.secondaryText}
-                  style={[styles.input, { color: theme.text, borderColor: theme.border, backgroundColor: theme.inputBackground }]}
-                />
-                <Text style={{ color: theme.secondaryText, fontSize: 11, marginTop: 4 }}>
-                  Each month counts as 30 days.
-                </Text>
-              </>
-            )}
-
-            <View style={{ flexDirection: 'row', gap: 10, marginTop: 20 }}>
-              <Pressable
-                onPress={() => setModalOpen(false)}
-                style={[styles.btn, { backgroundColor: theme.card, borderColor: theme.border, borderWidth: 1 }]}
-              >
-                <Text style={{ color: theme.text, fontWeight: '700' }}>Cancel</Text>
-              </Pressable>
-              <Pressable
-                onPress={addPlan}
-                disabled={saving}
-                style={[styles.btn, { backgroundColor: theme.primary, opacity: saving ? 0.6 : 1 }]}
-              >
-                <Text style={{ color: theme.background, fontWeight: '800' }}>
-                  {saving ? 'Saving…' : 'Create Plan'}
-                </Text>
-              </Pressable>
+            <View style={{ alignItems: 'flex-end', gap: 10 }}>
+              <StatusPill label={p.active ? 'Active' : 'Paused'} tone={p.active ? 'accent' : 'neutral'} />
+              <Button
+                label={p.active ? 'Pause' : 'Activate'}
+                size="sm"
+                variant={p.active ? 'secondary' : 'primary'}
+                loading={busyId === p.id}
+                onPress={() => toggle(p)}
+              />
             </View>
-          </View>
-        </View>
-      </Modal>
-    </SafeAreaView>
+          </Card>
+        ))
+      )}
+
+      <Sheet
+        visible={open}
+        onClose={() => setOpen(false)}
+        title="New plan"
+        subtitle="Members can subscribe as soon as it’s active."
+        footer={<Button label="Create plan" icon="checkmark" onPress={addPlan} loading={saving} />}
+      >
+        <TextField label="Plan name" icon="pricetag-outline" value={name}
+          onChangeText={(t) => { setName(t); clearErr('name'); }} placeholder="e.g. Monthly or Diwali special"
+          error={errors.name} />
+        <TextField label="Price (₹)" icon="cash-outline" value={amount} keyboardType="decimal-pad"
+          onChangeText={(t) => { setAmount(t.replace(/[^0-9.]/g, '')); clearErr('amount'); }} placeholder="999"
+          error={errors.amount} />
+        <FieldLabel>Duration</FieldLabel>
+        <ChoiceChips options={DURATIONS} value={duration} onChange={(d) => { setDuration(d); clearErr('months'); }} />
+        {duration === 'custom' ? (
+          <TextField label="Number of months" icon="calendar-outline" value={months} keyboardType="number-pad"
+            onChangeText={(t) => { setMonths(t.replace(/\D/g, '')); clearErr('months'); }} placeholder="e.g. 2"
+            hint="Each month counts as 30 days." error={errors.months} />
+        ) : null}
+        {errors.form ? <Banner tone="danger" icon="alert-circle" title={errors.form} /> : null}
+      </Sheet>
+    </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
-  header: {
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
-    paddingHorizontal: 16, paddingTop: 10, paddingBottom: 14,
-  },
-  title: { fontSize: 18, fontWeight: '800' },
-  addBtn: {
-    flexDirection: 'row', alignItems: 'center', gap: 4,
-    paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10,
-  },
-  hint: { fontSize: 12, lineHeight: 18, marginHorizontal: 20, marginBottom: 16 },
-  emptyCard: {
-    marginHorizontal: 20, padding: 28, borderRadius: 14, borderWidth: 1, alignItems: 'center',
-  },
-  emptyTitle: { fontSize: 15, fontWeight: '700', marginTop: 10 },
-  emptySub: { fontSize: 12, textAlign: 'center', marginTop: 6 },
-  card: {
-    flexDirection: 'row', alignItems: 'center', gap: 12,
-    marginHorizontal: 20, marginBottom: 10, padding: 14, borderWidth: 1, borderRadius: 12,
-  },
-  toggleBtn: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10, borderWidth: 1 },
-  modalBackdrop: {
-    flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'center', padding: 22,
-  },
-  modalCard: { borderRadius: 18, borderWidth: 1, padding: 22 },
-  modalTitle: { fontSize: 18, fontWeight: '800', marginBottom: 16 },
-  label: { fontSize: 12, fontWeight: '700', marginTop: 12, marginBottom: 6 },
-  input: {
-    height: 44, borderRadius: 10, borderWidth: 1, paddingHorizontal: 12, fontSize: 14,
-  },
-  btn: {
-    flex: 1, alignItems: 'center', justifyContent: 'center',
-    paddingVertical: 12, borderRadius: 11,
-  },
+  plan: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 10 },
 });

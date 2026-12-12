@@ -23,7 +23,8 @@ const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 const THEME_STORAGE_KEY = 'gymsync-theme';
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
-  const [themeMode, setThemeMode] = useState<ThemeMode>('light');
+  // Dark is the primary design; a saved preference still wins.
+  const [themeMode, setThemeMode] = useState<ThemeMode>('dark');
   const [isThemeLoaded, setIsThemeLoaded] = useState(false);
 
   useEffect(() => {

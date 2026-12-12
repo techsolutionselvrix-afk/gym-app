@@ -1,316 +1,99 @@
-
-import {
-  View,
-  Text,
-  StyleSheet,
-  Pressable,
-  StatusBar,
-} from 'react-native';
-import { router } from 'expo-router'; 
+import { View, Text, StyleSheet } from 'react-native';
+import { router } from 'expo-router';
+import { useResponsiveLayout } from '@/lib/layout';
 import { useAppTheme } from '@/context/ThemeContext';
-import { useState } from 'react';
-import { Colors } from '@/constants/theme';
+import { Radius } from '@/constants/theme';
+import { BrandMark, Button, Card, IconButton, IconWell, Screen, Type } from '@/components/ui/kit';
 
-export default function Index() {
+const FEATURES = [
+  { icon: 'qr-code-outline', title: 'Check in with a scan', body: 'Members scan in; owners see who is on the floor.' },
+  { icon: 'refresh-outline', title: 'Renewals that stack', body: 'Plans, festive offers and renewals with no lost days.' },
+  { icon: 'calendar-outline', title: 'One shared calendar', body: 'Closures and public holidays, pushed to every member.' },
+] as const;
+
+export default function Landing() {
   const { theme, themeMode, toggleTheme } = useAppTheme();
 
- const styles = createStyles(theme, themeMode);
+  const { wide } = useResponsiveLayout();
   return (
-    <View style={styles.container}>
-      <StatusBar
-  barStyle={themeMode === 'dark' ? 'light-content' : 'dark-content'}
-/>
+    <Screen edges={['top', 'bottom']} contentStyle={{ flexGrow: 1 }}>
 
-      {/* Header */}
-      <View style={styles.header}>
-        <View style={styles.logoContainer}>
-          <View style={styles.logoIcon}>
-            <Text style={styles.logoSymbol}>✳</Text>
+      <View style={styles.top}>
+        <View style={styles.brand}>
+          <BrandMark size={36} />
+          <Text style={[Type.title3, { color: theme.text }]}>GymSync</Text>
+        </View>
+        <IconButton
+          icon={themeMode === 'dark' ? 'sunny-outline' : 'moon-outline'}
+          onPress={toggleTheme}
+          accessibilityLabel="Toggle theme"
+        />
+      </View>
+
+      <View style={[styles.body, wide && styles.wideBody]}>
+        <View style={wide && { flex: 1 }}>
+          <View style={[styles.eyebrow, { backgroundColor: theme.primarySoft }]}>
+            <View style={[styles.eyebrowDot, { backgroundColor: theme.primary }]} />
+            <Text style={[Type.micro, { color: theme.primary }]}>FOR GYM OWNERS & MEMBERS</Text>
           </View>
 
-          <Text style={styles.logoText}>GYMSYNC</Text>
-        </View>
-
-        <Pressable
-          style={styles.themeButton}
-         onPress={toggleTheme}
-        >
-          <Text style={styles.themeIcon}>
-            {themeMode === 'dark' ? '☀' : '☾'}
+          <Text style={[styles.headline, { color: theme.text }]}>
+            Train harder.{'\n'}
+            <Text style={{ color: theme.primary }}>Run smarter.</Text>
           </Text>
-        </Pressable>
+          <Text style={[Type.body, { color: theme.secondaryText, marginTop: 12 }]}>
+            Memberships, check-ins, renewals and classes — everything your gym runs on, in one app.
+          </Text>
+        </View>
+        <Card style={[{ marginTop: wide ? 0 : 26, paddingVertical: 6 }, wide && { flex: 1 }]}>
+          {FEATURES.map((f, i) => (
+            <View
+              key={f.title}
+              style={[
+                styles.feature,
+                i < FEATURES.length - 1 && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.border },
+              ]}
+            >
+              <IconWell name={f.icon} accent size={38} />
+              <View style={{ flex: 1 }}>
+                <Text style={[Type.callout, { color: theme.text }]}>{f.title}</Text>
+                <Text style={[Type.caption, { color: theme.secondaryText, marginTop: 2 }]}>{f.body}</Text>
+              </View>
+            </View>
+          ))}
+        </Card>
       </View>
 
-      {/* Main content */}
-      <View style={styles.content}>
-        <View style={styles.badge}>
-          <View style={styles.badgeDot} />
-          <Text style={styles.badgeText}>YOUR FITNESS JOURNEY STARTS HERE</Text>
-        </View>
-
-        <Text style={styles.heading}>
-          Move better.{' \n'}
-          <Text style={styles.headingAccent}>Feel stronger.</Text>
-        </Text>
-
-        <Text style={styles.description}>
-          Your gym, your goals, your progress. Everything you need
-          to build a healthier lifestyle, all in one place.
-        </Text>
-
-        {/* Decorative fitness card */}
-        <View style={styles.featureCard}>
-          <View style={styles.featureIcon}>
-            <Text style={styles.dumbbell}>⚒</Text>
-          </View>
-
-          <View style={styles.featureContent}>
-            <Text style={styles.featureTitle}>A stronger you</Text>
-            <Text style={styles.featureSubtitle}>
-              Small steps. Lasting results.
-            </Text>
-          </View>
-
-          <Text style={styles.featureArrow}>↗</Text>
-        </View>
-      </View>
-
-      {/* Bottom actions */}
-      <View style={styles.bottomSection}>
-        <Pressable
-          style={styles.primaryButton}
-          onPress={() => router.push('/choose-role')}
-        >
-          <Text style={styles.primaryButtonText}>Get Started</Text>
-          <Text style={styles.buttonArrow}>→</Text>
-        </Pressable>
-
-        <Pressable
-          style={styles.loginButton}
+      <View style={[styles.actions, wide && { flexDirection: 'row' }]}>
+        <Button
+          label="Get started"
+          icon="arrow-forward"
+          onPress={() => router.push({ pathname: '/choose-role', params: { intent: 'signup' } })}
+        />
+        <Button
+          label="I already have an account"
+          variant="secondary"
           onPress={() => router.push('/(auth)/login')}
-        >
-          <Text style={styles.loginText}>
-            Already have an account?{' '}
-            <Text style={styles.loginHighlight}>Log in</Text>
-          </Text>
-        </Pressable>
-
-        <Text style={styles.footer}>
-          MADE FOR YOUR EVERYDAY PROGRESS
-        </Text>
+        />
       </View>
-    </View>
+    </Screen>
   );
 }
 
-function createStyles(theme: (typeof Colors)['light'], themeMode: 'light' | 'dark') {
-  return StyleSheet.create({
-    container: {
-      flex: 1,
-      backgroundColor: theme.background,
-      paddingHorizontal: 25,
-      paddingTop: 58,
-      paddingBottom: 20,
-      justifyContent: 'space-between',
-    },
-
-    header: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-    },
-
-    logoContainer: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 10,
-    },
-
-    logoIcon: {
-      width: 37,
-      height: 37,
-      borderRadius: 12,
-      backgroundColor: theme.primary,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-
-    logoSymbol: {
-      color: theme.background,
-      fontSize: 25,
-      fontWeight: '900',
-    },
-
-    logoText: {
-      fontSize: 18,
-      fontWeight: '900',
-      letterSpacing: 2,
-      color: theme.text,
-    },
-
-    themeButton: {
-      width: 42,
-      height: 42,
-      borderRadius: 22,
-      borderWidth: 1,
-      borderColor: theme.border,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-
-    themeIcon: {
-      fontSize: 23,
-      color: theme.text,
-    },
-
-    content: {
-      marginTop: 25,
-      marginBottom: 25,
-    },
-
-    badge: {
-      alignSelf: 'flex-start',
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 8,
-      paddingHorizontal: 11,
-      paddingVertical: 9,
-      borderRadius: 20,
-      backgroundColor: theme.card,
-      marginBottom: 25,
-    },
-
-    badgeDot: {
-      width: 7,
-      height: 7,
-      borderRadius: 4,
-      backgroundColor: theme.primary,
-    },
-
-    badgeText: {
-      color: theme.secondaryText,
-      fontSize: 9,
-      fontWeight: '800',
-      letterSpacing: 0.7,
-    },
-
-    heading: {
-      fontSize: 43,
-      lineHeight: 51,
-      fontWeight: '800',
-      letterSpacing: -1.8,
-      color: theme.text,
-    },
-
-    headingAccent: {
-      color: theme.primary,
-    },
-
-    description: {
-      fontSize: 15,
-      lineHeight: 24,
-      color: theme.secondaryText,
-      marginTop: 18,
-      marginBottom: 27,
-    },
-
-    featureCard: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      backgroundColor: theme.card,
-      borderWidth: 1,
-      borderColor: theme.border,
-      padding: 15,
-      borderRadius: 18,
-    },
-
-    featureIcon: {
-      width: 48,
-      height: 48,
-      borderRadius: 15,
-      backgroundColor: theme.inputBackground,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-
-    dumbbell: {
-      fontSize: 25,
-      color: theme.primary,
-    },
-
-    featureContent: {
-      flex: 1,
-      marginLeft: 13,
-    },
-
-    featureTitle: {
-      fontSize: 15,
-      fontWeight: '800',
-      color: theme.text,
-    },
-
-    featureSubtitle: {
-      fontSize: 12,
-      color: theme.secondaryText,
-      marginTop: 5,
-    },
-
-    featureArrow: {
-      fontSize: 24,
-      color: theme.primary,
-    },
-
-    bottomSection: {
-      width: '100%',
-    },
-
-    primaryButton: {
-      backgroundColor: theme.primary,
-      borderRadius: 15,
-      paddingHorizontal: 20,
-      paddingVertical: 18,
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-
-    primaryButtonText: {
-      color: themeMode === 'dark' ? '#141A17' : '#FFFFFF',
-      fontSize: 16,
-      fontWeight: '800',
-    },
-
-    buttonArrow: {
-      color: themeMode === 'dark' ? '#141A17' : '#FFFFFF',
-      fontSize: 21,
-      marginLeft: 10,
-    },
-
-    loginButton: {
-      alignItems: 'center',
-      paddingVertical: 19,
-    },
-
-    loginText: {
-      color: theme.secondaryText,
-      fontSize: 13,
-    },
-
-    loginHighlight: {
-      color: theme.primary,
-      fontWeight: '800',
-    },
-
-    footer: {
-      textAlign: 'center',
-      fontSize: 9,
-      letterSpacing: 1.5,
-      fontWeight: '700',
-      color: theme.secondaryText,
-      marginTop: 4,
-    },
-  });
-}
-
-
-
+const styles = StyleSheet.create({
+  wideBody: { flexDirection: 'row', gap: 40, alignItems: 'center' },
+  top: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
+    paddingTop: 8,
+  },
+  brand: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  body: { flexGrow: 1, justifyContent: 'center', paddingVertical: 24 },
+  eyebrow: {
+    flexDirection: 'row', alignItems: 'center', gap: 7, alignSelf: 'flex-start',
+    paddingHorizontal: 10, paddingVertical: 6, borderRadius: Radius.pill, marginBottom: 18,
+  },
+  eyebrowDot: { width: 6, height: 6, borderRadius: 3 },
+  headline: { fontSize: 42, fontWeight: '900', letterSpacing: -1.6, lineHeight: 46 },
+  feature: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 13 },
+  actions: { paddingBottom: 12, gap: 10 },
+});

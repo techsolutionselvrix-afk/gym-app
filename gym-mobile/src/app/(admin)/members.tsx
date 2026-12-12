@@ -1,87 +1,180 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  View,
-  Text,
-  StyleSheet,
-  Pressable,
-  ScrollView,
-  TextInput,
-  ActivityIndicator,
-  Modal,
-  Alert,
-} from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
-import { useAppTheme } from '@/context/ThemeContext';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { Text, View } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
+import { useAppTheme } from '@/context/ThemeContext';
 import { Api, ApiError, Attendance, MembershipRow, Profile } from '@/lib/api';
+import {
+  Avatar,
+  Banner,
+  Button,
+  EmptyState,
+  FilterChips,
+  IconButton,
+  ListGroup,
+  ListRow,
+  Loading,
+  PageHeader,
+  Screen,
+  SearchField,
+  Sheet,
+  StatusPill,
+  TextField,
+  Type,
+  type Tone,
+} from '@/components/ui/kit';
 
 type FilterKey = 'all' | 'expiring' | 'unpaid' | 'inactive';
 
-const FILTER_LABEL: Record<FilterKey, string> = {
-  all: 'All members',
-  expiring: 'Expiring soon',
-  unpaid: 'No active plan',
-  inactive: 'Inactive',
-};
-
-const FILTER_BLURB: Record<FilterKey, string> = {
-  all: '',
-  expiring: 'Membership ends within 10 days',
-  unpaid: 'No active membership on file',
-  inactive: 'No check-in in the last 14 days',
-};
+const FILTERS: { key: FilterKey; label: string; blurb: string }[] = [
+  { key: 'all', label: 'All', blurb: '' },
+  { key: 'expiring', label: 'Expiring', blurb: 'Membership ends within 7 days' },
+  { key: 'unpaid', label: 'No plan', blurb: 'No active membership on file' },
+  { key: 'inactive', label: 'Inactive', blurb: 'No check-in in the last 14 days' },
+];
 
 const DAY = 86400000;
 
+const fmtDate = (t: number) =>
+  new Date(t).toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' });
+
 export default function MembersScreen() {
   const { theme } = useAppTheme();
-  const params = useLocalSearchParams<{ filter?: string }>();
-  const initialFilter = (['expiring', 'unpaid', 'inactive'] as const).includes(params.filter as any)
-    ? (params.filter as FilterKey)
-    : 'all';
+  const params = useLocalSearchParams<{ filter?: string; add?: string; t?: string }>();
 
+  const [gymId, setGymId] = useState<string | null>(null);
   const [members, setMembers] = useState<Profile[]>([]);
   const [memberships, setMemberships] = useState<MembershipRow[]>([]);
   const [attendance, setAttendance] = useState<Attendance[]>([]);
-  const [filter, setFilter] = useState<FilterKey>(initialFilter);
+  const [filter, setFilter] = useState<FilterKey>('all');
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
+  const [selected, setSelected] = useState<Profile | null>(null);
+  const [checkingIn, setCheckingIn] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
-  const [modalOpen, setModalOpen] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [phone, setPhone] = useState('');
   const [saving, setSaving] = useState(false);
+  const [formErrors, setFormErrors] = useState<Record<string, string>>({});
 
-  const load = useCallback(() => {
-    let active = true;
-    setLoading(true);
-    Promise.all([
-      Api.listMembers(),
-      Api.listMemberships('all').catch(() => [] as MembershipRow[]),
-      Api.gymAttendance(30).catch(() => [] as Attendance[]),
-    ])
-      .then(([rows, mems, att]) => {
-        if (!active) return;
-        setMembers(rows);
-        setMemberships(mems ?? []);
-        setAttendance(att ?? []);
-        setError(null);
-      })
-      .catch((e: any) => { if (active) setError(e?.message ?? 'Could not load members'); })
-      .finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
+  const load = useCallback(async () => {
+    try {
+      const [me, rows, mems, att] = await Promise.all([
+        Api.me().catch(() => null),
+        Api.listMembers(),
+        Api.listMemberships('all').catch(() => [] as MembershipRow[]),
+        Api.gymAttendance(30).catch(() => [] as Attendance[]),
+      ]);
+      setGymId(me?.gym_id ?? null);
+      setMembers(rows);
+      setMemberships(mems ?? []);
+      setAttendance(att ?? []);
+      setError(null);
+    } catch (e) {
+      setError((e as Error)?.message ?? 'Could not load members');
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
   }, []);
 
   useEffect(() => { load(); }, [load]);
 
-  const addMember = async () => {
-    if (!name.trim() || !email.trim() || password.length < 8) {
-      return Alert.alert('Missing details', 'Enter name, a valid email, and a password of at least 8 characters.');
+  // The dashboard links here with a fresh `t` each tap, so these re-run even
+  // when the tab is already open with the same filter.
+  useEffect(() => {
+    if (params.add) setAddOpen(true);
+  }, [params.add]);
+  useEffect(() => {
+    if (params.filter && FILTERS.some((f) => f.key === params.filter)) setFilter(params.filter as FilterKey);
+  }, [params.filter, params.t]);
+
+  const signals = useMemo(() => {
+    const now = Date.now();
+    const activeEnd = new Map<string, number>();
+    const planName = new Map<string, string>();
+    const lastSeen = new Map<string, number>();
+    for (const m of memberships) {
+      if (m.status !== 'active') continue;
+      const end = new Date(m.end_date).getTime();
+      if (end < now) continue;
+      const prev = activeEnd.get(m.member_id);
+      if (prev == null || end > prev) {
+        activeEnd.set(m.member_id, end);
+        if (m.plan_name) planName.set(m.member_id, m.plan_name);
+      }
     }
+    for (const a of attendance) {
+      const t = new Date(a.checked_in_at).getTime();
+      const prev = lastSeen.get(a.member_id);
+      if (prev == null || t > prev) lastSeen.set(a.member_id, t);
+    }
+    return { activeEnd, planName, lastSeen, now };
+  }, [memberships, attendance]);
+
+  const matches = useCallback((m: Profile, f: FilterKey) => {
+    const { activeEnd, lastSeen, now } = signals;
+    if (f === 'all') return true;
+    const end = activeEnd.get(m.id);
+    if (f === 'expiring') return end != null && end - now <= 7 * DAY;
+    if (f === 'unpaid') return end == null;
+    const seen = lastSeen.get(m.id);
+    return seen == null || now - seen > 14 * DAY;
+  }, [signals]);
+
+  const counts = useMemo(() => {
+    const c: Record<FilterKey, number> = { all: 0, expiring: 0, unpaid: 0, inactive: 0 };
+    for (const m of members) for (const f of FILTERS) if (matches(m, f.key)) c[f.key] += 1;
+    return c;
+  }, [members, matches]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return members.filter((m) => {
+      if (!matches(m, filter)) return false;
+      if (!q) return true;
+      return (m.full_name ?? '').toLowerCase().includes(q) || (m.email ?? '').toLowerCase().includes(q);
+    });
+  }, [members, search, filter, matches]);
+
+  const statusOf = (m: Profile): { label: string; tone: Tone } => {
+    const end = signals.activeEnd.get(m.id);
+    if (end == null) return { label: 'No plan', tone: 'neutral' };
+    if (end - signals.now <= 7 * DAY) return { label: 'Expiring', tone: 'warning' };
+    return { label: 'Active', tone: 'accent' };
+  };
+
+  const reason = (m: Profile) => {
+    const end = signals.activeEnd.get(m.id);
+    const seen = signals.lastSeen.get(m.id);
+    if (filter === 'expiring' && end != null) {
+      const d = Math.max(0, Math.ceil((end - signals.now) / DAY));
+      return `Expires in ${d} day${d === 1 ? '' : 's'}`;
+    }
+    if (filter === 'inactive') {
+      if (seen == null) return 'Never checked in';
+      const d = Math.floor((signals.now - seen) / DAY);
+      return `Last seen ${d} day${d === 1 ? '' : 's'} ago`;
+    }
+    return m.email ?? '';
+  };
+
+  const clearFormErr = (k: string) => setFormErrors((p) => (p[k] ? { ...p, [k]: '' } : p));
+
+  const addMember = async () => {
+    const next: Record<string, string> = {};
+    if (name.trim().length < 2) next.name = 'Enter the full name.';
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) next.email = 'Enter a valid email address.';
+    if (password.length < 8) next.password = 'Use at least 8 characters.';
+    if (phone.trim() && !/^\+?\d{7,15}$/.test(phone.trim())) next.phone = 'Enter a valid phone number.';
+    setFormErrors(next);
+    if (Object.keys(next).length) return;
+
     setSaving(true);
     try {
       const created = await Api.createMember({
@@ -91,342 +184,159 @@ export default function MembersScreen() {
         phone: phone.trim() || undefined,
       });
       setMembers((prev) => [created, ...prev]);
-      setName(''); setEmail(''); setPassword(''); setPhone('');
-      setModalOpen(false);
-      Alert.alert(
-        'Member added',
-        `A confirmation email was sent to ${created.email}. They can log in after confirming.`,
-      );
+      setName(''); setEmail(''); setPassword(''); setPhone(''); setFormErrors({});
+      setAddOpen(false);
+      setNotice(`Invite sent to ${created.email}. They can sign in once they confirm their email.`);
     } catch (e) {
       const msg = e instanceof ApiError ? e.message : (e as Error).message;
-      Alert.alert('Could not add member', msg || 'Please try again.');
+      if (/already exists/i.test(msg)) setFormErrors({ email: msg });
+      else setFormErrors({ form: msg || 'Could not add member. Please try again.' });
     } finally {
       setSaving(false);
     }
   };
 
-  // Per-member signals used by the Red List filters.
-  const signals = useMemo(() => {
-    const now = Date.now();
-    const activeEnd = new Map<string, number>();   // member -> latest active end date
-    const lastSeen = new Map<string, number>();    // member -> last check-in
-
-    for (const m of memberships) {
-      if (m.status !== 'active') continue;
-      const end = new Date(m.end_date).getTime();
-      if (end < now) continue;
-      const prev = activeEnd.get(m.member_id);
-      if (prev == null || end > prev) activeEnd.set(m.member_id, end);
+  const checkInSelected = async () => {
+    if (!selected || !gymId) return;
+    setCheckingIn(true);
+    try {
+      const row = await Api.manualCheckIn(gymId, selected.id);
+      setAttendance((prev) => [row, ...prev.filter((a) => a.id !== row.id)]);
+      setNotice(`${selected.full_name || selected.email} checked in.`);
+      setSelected(null);
+    } catch (e) {
+      setNotice(e instanceof ApiError ? e.message : (e as Error).message);
+    } finally {
+      setCheckingIn(false);
     }
-    for (const a of attendance) {
-      const t = new Date(a.checked_in_at).getTime();
-      const prev = lastSeen.get(a.member_id);
-      if (prev == null || t > prev) lastSeen.set(a.member_id, t);
-    }
-    return { activeEnd, lastSeen, now };
-  }, [memberships, attendance]);
-
-  const matchesFilter = useCallback((m: Profile) => {
-    const { activeEnd, lastSeen, now } = signals;
-    if (filter === 'all') return true;
-    if (filter === 'expiring') {
-      const end = activeEnd.get(m.id);
-      return end != null && end - now <= 10 * DAY;
-    }
-    if (filter === 'unpaid') {
-      return !activeEnd.has(m.id);
-    }
-    // inactive: never checked in, or not in the last 14 days
-    const seen = lastSeen.get(m.id);
-    return seen == null || now - seen > 14 * DAY;
-  }, [filter, signals]);
-
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return members.filter((m) => {
-      if (!matchesFilter(m)) return false;
-      if (!q) return true;
-      return (
-        (m.full_name ?? '').toLowerCase().includes(q) ||
-        (m.email ?? '').toLowerCase().includes(q)
-      );
-    });
-  }, [members, search, matchesFilter]);
-
-  const describe = (m: Profile) => {
-    const end = signals.activeEnd.get(m.id);
-    const seen = signals.lastSeen.get(m.id);
-    if (filter === 'expiring' && end != null) {
-      const days = Math.max(0, Math.ceil((end - signals.now) / DAY));
-      return `Expires in ${days} day${days === 1 ? '' : 's'}`;
-    }
-    if (filter === 'unpaid') return 'No active membership';
-    if (filter === 'inactive') {
-      if (seen == null) return 'Never checked in';
-      const days = Math.floor((signals.now - seen) / DAY);
-      return `Last seen ${days} day${days === 1 ? '' : 's'} ago`;
-    }
-    return null;
   };
 
+  const activeFilter = FILTERS.find((f) => f.key === filter)!;
+  const sel = selected;
+  const selEnd = sel ? signals.activeEnd.get(sel.id) : undefined;
+  const selSeen = sel ? signals.lastSeen.get(sel.id) : undefined;
+  const selInToday = selSeen != null && new Date(selSeen).toDateString() === new Date().toDateString();
+
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: theme.background }]}>
-      <ScrollView showsVerticalScrollIndicator={false}>
-        <View style={styles.header}>
-          <View>
-            <Text style={[styles.title, { color: theme.text }]}>Members</Text>
-            <Text style={[styles.subtitle, { color: theme.secondaryText }]}>
-              Manage your gym members
-            </Text>
-          </View>
-          <Pressable
-            style={[styles.addButton, { backgroundColor: theme.primary }]}
-            onPress={() => setModalOpen(true)}
-          >
-            <Ionicons name="add" size={22} color="#FFFFFF" />
-            <Text style={styles.addButtonText}>Add</Text>
-          </Pressable>
-        </View>
+    <Screen refreshing={refreshing} onRefresh={() => { setRefreshing(true); load(); }}>
+      <PageHeader
+        title="Members"
+        subtitle={`${members.length} in your gym`}
+        right={<IconButton icon="add" accent onPress={() => setAddOpen(true)} accessibilityLabel="Add member" />}
+      />
 
-        <View style={[styles.searchBox, { backgroundColor: theme.card, borderColor: theme.border }]}>
-          <Ionicons name="search-outline" size={20} color={theme.secondaryText} />
-          <TextInput
-            placeholder="Search members..."
-            placeholderTextColor={theme.secondaryText}
-            value={search}
-            onChangeText={setSearch}
-            style={{ flex: 1, marginLeft: 10, color: theme.text, fontSize: 14 }}
-          />
-        </View>
+      {notice ? <Banner tone="accent" icon="checkmark-circle" title={notice} onPress={() => setNotice(null)} /> : null}
 
-        <View style={[styles.statsCard, { backgroundColor: theme.card }]}>
-          <Ionicons name="people-outline" size={28} color={theme.primary} />
-          <View style={{ marginLeft: 15 }}>
-            <Text style={[styles.count, { color: theme.text }]}>{members.length}</Text>
-            <Text style={{ color: theme.secondaryText }}>Total Members</Text>
-          </View>
-        </View>
+      <SearchField value={search} onChangeText={setSearch} placeholder="Search name or email" />
 
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.chipRow}
-        >
-          {(['all', 'expiring', 'unpaid', 'inactive'] as FilterKey[]).map((k) => {
-            const on = filter === k;
+      <FilterChips
+        options={FILTERS.map((f) => ({ key: f.key, label: `${f.label} · ${counts[f.key]}` }))}
+        value={filter}
+        onChange={setFilter}
+      />
+      {activeFilter.blurb ? (
+        <Text style={[Type.caption, { color: theme.secondaryText, marginTop: -4, marginBottom: 12 }]}>
+          {activeFilter.blurb}
+        </Text>
+      ) : null}
+
+      {loading ? (
+        <Loading />
+      ) : error ? (
+        <EmptyState icon="cloud-offline-outline" title="Couldn’t load members" body={error}
+          action={<Button label="Try again" variant="secondary" onPress={load} />} />
+      ) : filtered.length === 0 ? (
+        <EmptyState
+          icon={filter === 'all' && !search ? 'people-outline' : 'checkmark-done-outline'}
+          title={search ? 'No matches' : filter === 'all' ? 'No members yet' : 'Nothing to flag'}
+          body={
+            search
+              ? 'Try a different name or email.'
+              : filter === 'all'
+              ? 'Add your first member — they’ll get an email to set up their account.'
+              : 'No members match this filter right now.'
+          }
+          action={filter === 'all' && !search
+            ? <Button label="Add member" icon="add" onPress={() => setAddOpen(true)} />
+            : undefined}
+        />
+      ) : (
+        <ListGroup>
+          {filtered.map((m) => {
+            const st = statusOf(m);
             return (
-              <Pressable
-                key={k}
-                onPress={() => setFilter(k)}
-                style={[styles.chip, {
-                  backgroundColor: on ? theme.primary : theme.card,
-                  borderColor: on ? theme.primary : theme.border,
-                }]}
-              >
-                <Text style={{
-                  color: on ? theme.background : theme.text,
-                  fontSize: 12, fontWeight: '700',
-                }}>
-                  {FILTER_LABEL[k]}
-                </Text>
-              </Pressable>
+              <ListRow
+                key={m.id}
+                leading={<Avatar name={m.full_name || m.email} />}
+                title={m.full_name || 'Unnamed member'}
+                subtitle={reason(m)}
+                right={<StatusPill label={st.label} tone={st.tone} />}
+                onPress={() => setSelected(m)}
+              />
             );
           })}
-        </ScrollView>
+        </ListGroup>
+      )}
 
-        <View style={styles.sectionHeader}>
-          <Text style={[styles.sectionTitle, { color: theme.text }]}>{FILTER_LABEL[filter]}</Text>
-          <Text style={{ color: theme.secondaryText }}>{filtered.length} members</Text>
-        </View>
+      {/* Member detail */}
+      <Sheet
+        visible={!!sel}
+        onClose={() => setSelected(null)}
+        title={sel?.full_name || 'Member'}
+        subtitle={sel?.email ?? undefined}
+        footer={
+          <Button
+            label={selInToday ? 'Already checked in today' : 'Check in now'}
+            icon="log-in-outline"
+            onPress={checkInSelected}
+            loading={checkingIn}
+            disabled={selInToday || !gymId}
+          />
+        }
+      >
+        <ListGroup style={{ backgroundColor: theme.elevated, marginBottom: 8 }}>
+          <ListRow icon="call-outline" title="Phone" subtitle={sel?.phone || 'Not added'} />
+          <ListRow
+            icon="card-outline"
+            iconTone={selEnd ? 'accent' : 'neutral'}
+            title={selEnd ? signals.planName.get(sel!.id) ?? 'Active plan' : 'No active plan'}
+            subtitle={selEnd ? `Valid until ${fmtDate(selEnd)}` : 'Not subscribed, or their plan lapsed'}
+          />
+          <ListRow
+            icon="pulse-outline"
+            title="Last check-in"
+            subtitle={selSeen ? fmtDate(selSeen) : 'No check-ins in the last 30 days'}
+          />
+        </ListGroup>
+      </Sheet>
 
-        {filter !== 'all' && (
-          <Text style={{ color: theme.secondaryText, fontSize: 12, marginBottom: 12, marginTop: -6 }}>
-            {FILTER_BLURB[filter]}
-          </Text>
-        )}
-
-        {loading ? (
-          <ActivityIndicator color={theme.primary} style={{ marginTop: 30 }} />
-        ) : error ? (
-          <View style={[styles.emptyCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-            <Ionicons name="warning-outline" size={40} color="#DC4545" />
-            <Text style={[styles.emptyTitle, { color: theme.text }]}>Could not load</Text>
-            <Text style={[styles.emptySubtitle, { color: theme.secondaryText }]}>{error}</Text>
+      {/* Add member */}
+      <Sheet
+        visible={addOpen}
+        onClose={() => setAddOpen(false)}
+        title="Add member"
+        subtitle="They’ll get an email to confirm, then sign in with this password."
+        footer={<Button label="Add member" icon="person-add-outline" onPress={addMember} loading={saving} />}
+      >
+        <TextField label="Full name" icon="person-outline" value={name} autoCapitalize="words"
+          onChangeText={(t) => { setName(t); clearFormErr('name'); }} placeholder="e.g. Priya Sharma"
+          error={formErrors.name} />
+        <TextField label="Email" icon="mail-outline" value={email} autoCapitalize="none"
+          keyboardType="email-address" onChangeText={(t) => { setEmail(t); clearFormErr('email'); }}
+          placeholder="member@example.com" error={formErrors.email} />
+        <TextField label="Temporary password" icon="lock-closed-outline" value={password} secureTextEntry
+          onChangeText={(t) => { setPassword(t); clearFormErr('password'); }}
+          placeholder="At least 8 characters" error={formErrors.password}
+          hint="Share it with them privately. They can change it after signing in." />
+        <TextField label="Phone · optional" icon="call-outline" value={phone} keyboardType="phone-pad"
+          onChangeText={(t) => { setPhone(t); clearFormErr('phone'); }} placeholder="+91…"
+          error={formErrors.phone} />
+        {formErrors.form ? (
+          <View style={{ marginBottom: 4 }}>
+            <Banner tone="danger" icon="alert-circle" title={formErrors.form} />
           </View>
-        ) : filtered.length === 0 ? (
-          <View style={[styles.emptyCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-            <Ionicons name="people-outline" size={45} color={theme.secondaryText} />
-            <Text style={[styles.emptyTitle, { color: theme.text }]}>
-              {filter === 'all' ? 'No members yet' : 'Nothing to flag'}
-            </Text>
-            <Text style={[styles.emptySubtitle, { color: theme.secondaryText }]}>
-              {filter === 'all'
-                ? 'Tap Add to create your first member — they get an email to confirm their account.'
-                : `No members match "${FILTER_LABEL[filter]}" right now.`}
-            </Text>
-          </View>
-        ) : (
-          filtered.map((m) => (
-            <View
-              key={m.id}
-              style={{
-                flexDirection: 'row', alignItems: 'center', gap: 14,
-                padding: 14, borderRadius: 14, borderWidth: 1,
-                borderColor: theme.border, backgroundColor: theme.card, marginBottom: 10,
-              }}
-            >
-              <View style={{
-                width: 42, height: 42, borderRadius: 21, backgroundColor: theme.inputBackground,
-                alignItems: 'center', justifyContent: 'center',
-              }}>
-                <Text style={{ color: theme.primary, fontWeight: '800' }}>
-                  {(m.full_name || m.email || '?').charAt(0).toUpperCase()}
-                </Text>
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={{ color: theme.text, fontWeight: '700', fontSize: 15 }}>
-                  {m.full_name || 'Unnamed'}
-                </Text>
-                <Text style={{ color: theme.secondaryText, fontSize: 12 }}>
-                  {m.email ?? '—'}{m.phone ? ` · ${m.phone}` : ''}
-                </Text>
-                {describe(m) && (
-                  <Text style={{ color: '#B45309', fontSize: 11, fontWeight: '700', marginTop: 4 }}>
-                    {describe(m)}
-                  </Text>
-                )}
-              </View>
-              <Ionicons name="chevron-forward" size={18} color={theme.secondaryText} />
-            </View>
-          ))
-        )}
-      </ScrollView>
-
-      <Modal visible={modalOpen} transparent animationType="fade" onRequestClose={() => setModalOpen(false)}>
-        <View style={styles.modalBackdrop}>
-          <View style={[styles.modalCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-            <Text style={[styles.modalTitle, { color: theme.text }]}>Add Member</Text>
-            <Text style={[styles.hint, { color: theme.secondaryText }]}>
-              Supabase sends a confirmation email automatically. The member can log in after confirming.
-            </Text>
-
-            <Text style={[styles.label, { color: theme.text }]}>Full name</Text>
-            <TextInput
-              value={name}
-              onChangeText={setName}
-              placeholder="e.g. Priya Sharma"
-              placeholderTextColor={theme.secondaryText}
-              style={[styles.input, { color: theme.text, borderColor: theme.border, backgroundColor: theme.inputBackground }]}
-            />
-
-            <Text style={[styles.label, { color: theme.text }]}>Email</Text>
-            <TextInput
-              value={email}
-              onChangeText={setEmail}
-              placeholder="member@example.com"
-              placeholderTextColor={theme.secondaryText}
-              autoCapitalize="none"
-              keyboardType="email-address"
-              style={[styles.input, { color: theme.text, borderColor: theme.border, backgroundColor: theme.inputBackground }]}
-            />
-
-            <Text style={[styles.label, { color: theme.text }]}>Password (min 8 chars)</Text>
-            <TextInput
-              value={password}
-              onChangeText={setPassword}
-              secureTextEntry
-              placeholder="Temporary password"
-              placeholderTextColor={theme.secondaryText}
-              style={[styles.input, { color: theme.text, borderColor: theme.border, backgroundColor: theme.inputBackground }]}
-            />
-
-            <Text style={[styles.label, { color: theme.text }]}>Phone (optional)</Text>
-            <TextInput
-              value={phone}
-              onChangeText={setPhone}
-              placeholder="+91…"
-              placeholderTextColor={theme.secondaryText}
-              keyboardType="phone-pad"
-              style={[styles.input, { color: theme.text, borderColor: theme.border, backgroundColor: theme.inputBackground }]}
-            />
-
-            <View style={{ flexDirection: 'row', gap: 10, marginTop: 18 }}>
-              <Pressable
-                onPress={() => setModalOpen(false)}
-                style={[styles.btn, { backgroundColor: theme.card, borderColor: theme.border, borderWidth: 1 }]}
-              >
-                <Text style={{ color: theme.text, fontWeight: '700' }}>Cancel</Text>
-              </Pressable>
-              <Pressable
-                onPress={addMember}
-                disabled={saving}
-                style={[styles.btn, { backgroundColor: theme.primary, opacity: saving ? 0.6 : 1 }]}
-              >
-                <Text style={{ color: theme.background, fontWeight: '800' }}>
-                  {saving ? 'Adding…' : 'Add Member'}
-                </Text>
-              </Pressable>
-            </View>
-          </View>
-        </View>
-      </Modal>
-    </SafeAreaView>
+        ) : null}
+      </Sheet>
+    </Screen>
   );
 }
-
-const styles = StyleSheet.create({
-  container: { flex: 1, paddingHorizontal: 20 },
-  header: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginTop: 15,
-    marginBottom: 25,
-  },
-  title: { fontSize: 26, fontWeight: 'bold' },
-  subtitle: { fontSize: 13, marginTop: 5 },
-  addButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 15,
-    paddingVertical: 10,
-    borderRadius: 10,
-  },
-  addButtonText: { color: '#FFFFFF', fontWeight: '600', marginLeft: 5 },
-  searchBox: {
-    flexDirection: 'row', alignItems: 'center', padding: 15,
-    borderRadius: 12, borderWidth: 1, marginBottom: 20,
-  },
-  statsCard: {
-    flexDirection: 'row', alignItems: 'center', padding: 20,
-    borderRadius: 14, marginBottom: 25,
-  },
-  count: { fontSize: 24, fontWeight: 'bold' },
-  chipRow: { gap: 8, paddingBottom: 18 },
-  chip: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10, borderWidth: 1 },
-  sectionHeader: {
-    flexDirection: 'row', justifyContent: 'space-between',
-    alignItems: 'center', marginBottom: 15,
-  },
-  sectionTitle: { fontSize: 18, fontWeight: 'bold' },
-  emptyCard: {
-    alignItems: 'center', justifyContent: 'center',
-    padding: 35, borderRadius: 14, borderWidth: 1,
-  },
-  emptyTitle: { fontSize: 17, fontWeight: 'bold', marginTop: 15 },
-  emptySubtitle: { fontSize: 13, marginTop: 7, textAlign: 'center' },
-  modalBackdrop: {
-    flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'center', padding: 22,
-  },
-  modalCard: { borderRadius: 18, borderWidth: 1, padding: 22 },
-  modalTitle: { fontSize: 18, fontWeight: '800', marginBottom: 6 },
-  hint: { fontSize: 12, lineHeight: 17, marginBottom: 10 },
-  label: { fontSize: 12, fontWeight: '700', marginTop: 12, marginBottom: 6 },
-  input: {
-    height: 44, borderRadius: 10, borderWidth: 1, paddingHorizontal: 12, fontSize: 14,
-  },
-  btn: {
-    flex: 1, alignItems: 'center', justifyContent: 'center',
-    paddingVertical: 12, borderRadius: 11,
-  },
-});

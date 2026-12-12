@@ -72,8 +72,14 @@ export const Api = {
   updateGym: (id: string, patch: Partial<Gym>) =>
     api<Gym>(`/gyms/${id}`, { method: 'PATCH', body: patch }),
 
-  listPlans: (gymId?: string) =>
-    api<Plan[]>(`/plans${gymId ? `?gym_id=${encodeURIComponent(gymId)}` : ''}`),
+  // The backend hides paused plans by default; owners managing plans need them.
+  listPlans: (gymId?: string, opts?: { includePaused?: boolean }) => {
+    const q = new URLSearchParams();
+    if (gymId) q.set('gym_id', gymId);
+    if (opts?.includePaused) q.set('active_only', 'false');
+    const qs = q.toString();
+    return api<Plan[]>(`/plans${qs ? `?${qs}` : ''}`);
+  },
   createPlan: (body: Partial<Plan>) => api<Plan>('/plans', { method: 'POST', body }),
   updatePlan: (id: string, patch: Partial<Plan>) =>
     api<Plan>(`/plans/${id}`, { method: 'PATCH', body: patch }),
@@ -88,9 +94,14 @@ export const Api = {
   createMember: (body: { email: string; password: string; full_name: string; phone?: string }) =>
     api<Profile>('/members', { method: 'POST', body }),
 
+  /** Owner records a member's visit from the front desk. */
+  manualCheckIn: (gym_id: string, member_id: string) =>
+    api<Attendance>('/attendance/check-in', { method: 'POST', body: { gym_id, member_id, method: 'manual' } }),
+  checkOut: (attendance_id: string) =>
+    api<Attendance>('/attendance/check-out', { method: 'POST', body: { attendance_id } }),
   checkIn: (gym_id: string) =>
     api<Attendance>('/attendance/check-in', { method: 'POST', body: { gym_id, method: 'qr' } }),
-  myAttendance: () => api<Attendance[]>('/attendance/me'),
+  myAttendance: (limit = 30) => api<Attendance[]>(`/attendance/me?limit=${limit}`),
   gymAttendance: (days = 30) => api<Attendance[]>(`/attendance/gym?days=${days}`),
 
   myMemberships: () => api<MembershipRow[]>('/memberships/me'),
@@ -100,11 +111,23 @@ export const Api = {
     api<MembershipRow[]>(`/memberships?status=${status}`),
 
   getMyAppSubscription: () => api<AppSubscription>('/gyms/me/subscription'),
-  renewMyAppSubscription: (plan_id: string) =>
-    api<AppSubscription>('/gyms/me/subscription/renew', { method: 'POST', body: { plan_id } }),
+
+  paymentInfo: () => api<PaymentInfo>('/payments/info'),
+  myPayments: () => api<PaymentRequest[]>('/payments/mine'),
+  submitPayment: (plan_id: string, utr: string) =>
+    api<{ payment: PaymentRequest; subscription: AppSubscription }>(
+      '/payments/submit', { method: 'POST', body: { plan_id, utr } },
+    ),
+  pendingPayments: () => api<PaymentRequest[]>('/payments/pending'),
+  allPayments: () => api<PaymentRequest[]>('/payments/all'),
+  reviewPayment: (id: string, action: 'verified' | 'rejected', note?: string) =>
+    api<PaymentRequest>(`/payments/${id}/review`, { method: 'POST', body: { action, note } }),
 
   listClasses: () => api<GymClass[]>('/classes'),
-  createClass: (body: { name: string; start_time: string; end_time: string; capacity?: number }) =>
+  createClass: (body: {
+    name: string; start_time: string; end_time: string;
+    capacity?: number; trainer_id?: string;
+  }) =>
     api<GymClass>('/classes', { method: 'POST', body }),
   deleteClass: (id: string) => api<void>(`/classes/${id}`, { method: 'DELETE' }),
 
@@ -161,6 +184,7 @@ export interface GymClass {
   end_time: string;
   capacity: number;
   trainer_id?: string | null;
+  trainer_name?: string | null;
 }
 
 export interface AppSubscriptionPlan {
@@ -176,6 +200,30 @@ export interface AppSubscription {
   days_remaining: number;
   is_active: boolean;
   plans: AppSubscriptionPlan[];
+  pending_verification?: boolean;
+}
+
+export interface PaymentInfo {
+  upi_id: string | null;
+  upi_name: string;
+  qr_image_url: string | null;
+  plans: AppSubscriptionPlan[];
+}
+
+export interface PaymentRequest {
+  id: string;
+  gym_id: string;
+  plan_id: string;
+  amount_inr: number;
+  days: number;
+  utr: string;
+  status: 'pending' | 'verified' | 'rejected';
+  submitted_at: string;
+  reviewed_at?: string | null;
+  review_note?: string | null;
+  new_ends_at?: string | null;
+  gym_name?: string | null;
+  submitted_by_email?: string | null;
 }
 
 export interface Membership {
@@ -221,6 +269,10 @@ export interface Gym {
   email?: string | null;
   logo_url?: string | null;
   status: 'active' | 'suspended' | 'trial';
+  latitude?: number | null;
+  longitude?: number | null;
+  location_updated_at?: string | null;
+  subscription_ends_at?: string | null;
   join_code?: string | null;
 }
 

@@ -1,505 +1,199 @@
-
-import { useCallback, useEffect, useState } from 'react';
-import {
-  View,
-  Text,
-  StyleSheet,
-  ScrollView,
-  Pressable,
-  useColorScheme,
-  ActivityIndicator,
-  Alert,
-} from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { router } from 'expo-router';
-import { Colors } from '@/constants/theme';
+import { useCallback, useState } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
+import { useFocusEffect } from 'expo-router';
 import { useAppTheme } from '@/context/ThemeContext';
-import { Api, ApiError, MembershipRow, Plan, Profile } from '@/lib/api';
+import { Api, ApiError, MembershipRow, Plan } from '@/lib/api';
+import { showConfirm } from '@/components/ConfirmDialog';
+import {
+  Banner,
+  Button,
+  Card,
+  EmptyState,
+  Loading,
+  PageHeader,
+  Screen,
+  SectionHeader,
+  StatusPill,
+  Type,
+} from '@/components/ui/kit';
 
-const priceStr = (p: Plan) => {
-  const amount = (p.price_cents / 100).toLocaleString();
-  const sym = p.currency === 'INR' ? '₹' : p.currency + ' ';
-  return `${sym}${amount}`;
-};
-const durationLabel = (days: number) =>
-  days === 30 ? '1 Month' : days === 90 ? '3 Months' : days === 365 ? '12 Months' : `${days} days`;
-const perLabel = (days: number) =>
-  days === 30 ? 'per month' : days === 90 ? 'for 3 months' : days === 365 ? 'per year' : '';
+const DAY = 86400000;
 
-const daysBetween = (end: string) => {
-  const ms = new Date(end + 'T23:59:59').getTime() - Date.now();
-  return Math.ceil(ms / 86_400_000);
+const money = (cents: number, currency?: string | null) =>
+  `${currency === 'INR' || !currency ? '₹' : `${currency} `}${(cents / 100).toLocaleString('en-IN')}`;
+
+const durationLabel = (days: number) => {
+  if (days === 30) return '1 month';
+  if (days === 90) return '3 months';
+  if (days === 180) return '6 months';
+  if (days === 365) return '12 months';
+  if (days % 30 === 0) return `${days / 30} months`;
+  return `${days} days`;
 };
+
 const fmtDate = (s: string) =>
-  new Date(s).toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' });
+  new Date(s).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 
-export default function MembershipScreen() {
-  const { theme, themeMode } = useAppTheme();
-  const styles = createStyles(theme);
+export default function MemberPlanScreen() {
+  const { theme } = useAppTheme();
   const [plans, setPlans] = useState<Plan[]>([]);
-  const [profile, setProfile] = useState<Profile | null>(null);
   const [memberships, setMemberships] = useState<MembershipRow[]>([]);
   const [loading, setLoading] = useState(true);
-  const [subscribingId, setSubscribingId] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ tone: 'accent' | 'danger'; text: string } | null>(null);
 
   const load = useCallback(async () => {
-    setLoading(true);
-    const [p, pl, ms] = await Promise.all([
-      Api.me().catch(() => null),
+    const [pl, ms] = await Promise.all([
       Api.listPlans().catch(() => [] as Plan[]),
       Api.myMemberships().catch(() => [] as MembershipRow[]),
     ]);
-    if (p) setProfile(p);
     setPlans(pl ?? []);
     setMemberships(ms ?? []);
     setLoading(false);
+    setRefreshing(false);
   }, []);
 
-  useEffect(() => { load(); }, [load]);
+  useFocusEffect(useCallback(() => { load(); }, [load]));
 
-  const active = memberships.find((m) => m.status === 'active');
-  const daysLeft = active ? daysBetween(active.end_date) : null;
-  const renewSoon = daysLeft !== null && daysLeft <= 10;
+  const now = Date.now();
+  const active = memberships
+    .filter((m) => m.status === 'active' && new Date(`${m.end_date}T23:59:59`).getTime() >= now)
+    .sort((a, b) => b.end_date.localeCompare(a.end_date))[0];
+  const daysLeft = active ? Math.max(0, Math.ceil((new Date(`${active.end_date}T23:59:59`).getTime() - now) / DAY)) : null;
+  const totalDays = active
+    ? Math.max(1, Math.round((new Date(active.end_date).getTime() - new Date(active.start_date).getTime()) / DAY))
+    : 1;
+  const renewSoon = daysLeft != null && daysLeft <= 10;
 
-  const subscribe = async (plan: Plan) => {
-    setSubscribingId(plan.id);
-    try {
-      await Api.subscribe(plan.id);
-      Alert.alert(
-        active ? 'Membership renewed' : 'Subscribed',
-        active
-          ? `Your plan is extended by ${durationLabel(plan.duration_days)}.`
-          : `Welcome! Your ${plan.name} plan starts today.`,
-      );
-      await load();
-    } catch (e) {
-      const msg = e instanceof ApiError ? e.message : (e as Error).message;
-      Alert.alert('Could not subscribe', msg || 'Please try again.');
-    } finally {
-      setSubscribingId(null);
-    }
+  const subscribe = (plan: Plan) => {
+    showConfirm({
+      title: active ? `Renew with ${plan.name}?` : `Start ${plan.name}?`,
+      message: `${money(plan.price_cents, plan.currency)} for ${durationLabel(plan.duration_days)}.` +
+        (active ? ' It starts when your current plan ends, so you don’t lose any days.' : ' It starts today.'),
+      confirmText: active ? 'Renew' : 'Subscribe',
+      onConfirm: async () => {
+        setBusyId(plan.id);
+        setNotice(null);
+        try {
+          await Api.subscribe(plan.id);
+          setNotice({
+            tone: 'accent',
+            text: active
+              ? `Renewed — ${durationLabel(plan.duration_days)} added to your plan.`
+              : `You’re in! ${plan.name} starts today.`,
+          });
+          await load();
+        } catch (e) {
+          setNotice({ tone: 'danger', text: e instanceof ApiError ? e.message : (e as Error).message });
+        } finally {
+          setBusyId(null);
+        }
+      },
+    });
   };
 
-  const memberSince = profile?.created_at
-    ? new Date(profile.created_at).toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' })
-    : '—';
-
   return (
-    <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
-      <ScrollView
-        contentContainerStyle={styles.container}
-        showsVerticalScrollIndicator={false}
-      >
-        {/* Header */}
-        <View style={styles.header}>
-          <Pressable
-            onPress={() => router.back()}
-            style={styles.backButton}
-          >
-            <Text style={styles.backText}>‹</Text>
-          </Pressable>
+    <Screen refreshing={refreshing} onRefresh={() => { setRefreshing(true); load(); }}>
+      <PageHeader title="Your plan" subtitle="Membership and renewals" />
 
-          <View>
-            <Text style={styles.heading}>Membership</Text>
-            <Text style={styles.subtitle}>Your fitness journey, your plan</Text>
-          </View>
-        </View>
+      {notice ? (
+        <Banner tone={notice.tone} icon={notice.tone === 'accent' ? 'checkmark-circle' : 'alert-circle'}
+          title={notice.text} onPress={() => setNotice(null)} />
+      ) : null}
 
-        {/* Current Membership */}
-        <View style={styles.activeCard}>
-          <View style={styles.activeTop}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.activeLabel}>CURRENT MEMBERSHIP</Text>
-              <Text style={styles.activePlan}>
-                {active?.plan_name || (profile?.gym_id ? 'No active plan' : 'No gym assigned')}
-              </Text>
-            </View>
-            <View style={[styles.activeBadge, !active && { backgroundColor: 'rgba(220,60,60,0.12)' }]}>
-              <Text style={[styles.activeBadgeText, !active && { color: '#DC4545' }]}>
-                {active ? (renewSoon ? 'RENEW SOON' : 'ACTIVE') : 'INACTIVE'}
-              </Text>
-            </View>
-          </View>
-
-          <View style={styles.divider} />
-
-          <View style={styles.validityRow}>
-            {active ? (
-              <>
-                <View>
-                  <Text style={styles.detailLabel}>Started</Text>
-                  <Text style={styles.detailValue}>{fmtDate(active.start_date)}</Text>
-                </View>
-                <View>
-                  <Text style={styles.detailLabel}>Valid until</Text>
-                  <Text style={styles.detailValue}>{fmtDate(active.end_date)}</Text>
-                </View>
-                <View>
-                  <Text style={styles.detailLabel}>Days left</Text>
-                  <Text style={[styles.detailValue, renewSoon && { color: '#DC4545' }]}>
-                    {Math.max(0, daysLeft ?? 0)}
-                  </Text>
-                </View>
-              </>
-            ) : (
-              <>
-                <View>
-                  <Text style={styles.detailLabel}>Member since</Text>
-                  <Text style={styles.detailValue}>{memberSince}</Text>
-                </View>
-                <View>
-                  <Text style={styles.detailLabel}>Status</Text>
-                  <Text style={styles.detailValue}>
-                    {profile?.gym_id ? 'Pick a plan below' : 'Pick a plan below'}
-                  </Text>
-                </View>
-              </>
-            )}
-          </View>
-        </View>
-
-        {/* Benefits */}
-        <Text style={styles.sectionTitle}>Your Benefits</Text>
-
-        <View style={styles.benefitsCard}>
-          {[
-            ['✓', 'Unlimited gym access'],
-            ['✓', 'Personalized workout plans'],
-            ['✓', 'Diet plan guidance'],
-            ['✓', 'Attendance tracking'],
-          ].map(([icon, label]) => (
-            <View style={styles.benefitRow} key={label}>
-              <View style={styles.checkCircle}>
-                <Text style={styles.checkText}>{icon}</Text>
+      {loading ? (
+        <Loading />
+      ) : (
+        <>
+          {active ? (
+            <Card style={[styles.hero, { backgroundColor: renewSoon ? theme.warningSurface : theme.primary }]}>
+              <View style={styles.heroTop}>
+                <Text style={[Type.micro, { color: renewSoon ? theme.warning : theme.onPrimary, opacity: 0.85 }]}>
+                  CURRENT PLAN
+                </Text>
+                {renewSoon ? <StatusPill label="Renew soon" tone="warning" /> : null}
               </View>
-              <Text style={styles.benefitText}>{label}</Text>
-            </View>
-          ))}
-        </View>
-
-        {/* Plans */}
-        <View style={styles.plansHeader}>
-          <Text style={styles.sectionTitle}>
-            {active ? 'Renew or Switch Plan' : 'Available Plans'}
-          </Text>
-          <Text style={styles.plansCaption}>
-            {active ? 'Renewals add days to your current plan' : 'Pick a duration to get started'}
-          </Text>
-        </View>
-
-        {loading && <ActivityIndicator color={theme.primary} style={{ marginTop: 20 }} />}
-        {!loading && plans.length === 0 && (
-          <Text style={{ color: theme.secondaryText, textAlign: 'center', marginTop: 20 }}>
-            No plans available yet. Ask your gym owner to add plans.
-          </Text>
-        )}
-        {plans.filter(p => p.active).map((plan) => {
-          const subscribing = subscribingId === plan.id;
-          return (
-            <View key={plan.id} style={styles.planCard}>
-              <View style={styles.planInfo}>
-                <View style={styles.planNameRow}>
-                  <Text style={styles.planName}>{plan.name}</Text>
-                </View>
-                <Text style={styles.planDuration}>{durationLabel(plan.duration_days)}</Text>
-                <Pressable
-                  disabled={subscribing || !!subscribingId}
-                  onPress={() => subscribe(plan)}
-                  style={({ pressed }) => [
+              <Text style={[Type.title2, { color: renewSoon ? theme.text : theme.onPrimary, marginTop: 6 }]}>
+                {active.plan_name ?? 'Membership'}
+              </Text>
+              <View style={styles.daysRow}>
+                <Text style={[Type.display, { color: renewSoon ? theme.text : theme.onPrimary }]}>{daysLeft}</Text>
+                <Text style={[Type.headline, { color: renewSoon ? theme.secondaryText : theme.onPrimary, opacity: 0.8, marginBottom: 10 }]}>
+                  days left
+                </Text>
+              </View>
+              <View style={[styles.track, { backgroundColor: renewSoon ? theme.elevated : 'rgba(0,0,0,0.14)' }]}>
+                <View
+                  style={[
+                    styles.fill,
                     {
-                      marginTop: 10,
-                      backgroundColor: theme.primary,
-                      paddingVertical: 10,
-                      paddingHorizontal: 16,
-                      borderRadius: 10,
-                      alignSelf: 'flex-start',
-                      opacity: subscribing || (!!subscribingId && !subscribing) ? 0.6 : pressed ? 0.85 : 1,
+                      width: `${Math.max(3, Math.min(100, ((daysLeft ?? 0) / totalDays) * 100))}%`,
+                      backgroundColor: renewSoon ? theme.warning : theme.onPrimary,
                     },
                   ]}
-                >
-                  <Text style={{ color: theme.background, fontWeight: '800', fontSize: 13 }}>
-                    {subscribing ? 'Processing…' : active ? 'Renew with this plan' : 'Subscribe'}
-                  </Text>
-                </Pressable>
+                />
               </View>
-              <View style={styles.priceContainer}>
-                <Text style={styles.planPrice}>{priceStr(plan)}</Text>
-                <Text style={styles.perMonth}>{perLabel(plan.duration_days)}</Text>
-              </View>
-            </View>
-          );
-        })}
+              <Text style={[Type.caption, { color: renewSoon ? theme.secondaryText : theme.onPrimary, opacity: 0.85, marginTop: 10 }]}>
+                {fmtDate(active.start_date)} → {fmtDate(active.end_date)}
+              </Text>
+            </Card>
+          ) : (
+            <Card style={[styles.hero, { alignItems: 'flex-start' }]}>
+              <StatusPill label="No active plan" tone="neutral" />
+              <Text style={[Type.title2, { color: theme.text, marginTop: 12 }]}>Pick a plan to get started</Text>
+              <Text style={[Type.caption, { color: theme.secondaryText, marginTop: 4 }]}>
+                Choose one below. It starts the day you subscribe.
+              </Text>
+            </Card>
+          )}
 
-        <View style={styles.noteCard}>
-          <Text style={styles.noteTitle}>Need help with your plan?</Text>
-          <Text style={styles.noteText}>
-            Contact your gym owner for membership renewals, upgrades, and
-            payment details.
-          </Text>
-        </View>
+          <SectionHeader title={active ? 'Renew or switch' : 'Plans'} />
+          {active ? (
+            <Text style={[Type.caption, { color: theme.secondaryText, marginTop: -4, marginBottom: 12 }]}>
+              Renewing early adds time after your current plan — you never lose days.
+            </Text>
+          ) : null}
 
-        <Text style={styles.disclaimer}>
-          Sample plans and prices for demonstration only.
-        </Text>
-      </ScrollView>
-    </SafeAreaView>
+          {plans.length === 0 ? (
+            <EmptyState icon="pricetags-outline" title="No plans available yet"
+              body="Your gym hasn’t published any plans. Check back soon or ask at the front desk." />
+          ) : (
+            plans.map((p) => {
+              const months = p.duration_days / 30;
+              const perMonth = months >= 2 ? Math.round(p.price_cents / months) : null;
+              return (
+                <Card key={p.id} style={styles.plan}>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={[Type.headline, { color: theme.text }]} numberOfLines={1}>{p.name}</Text>
+                    <Text style={[Type.caption, { color: theme.secondaryText, marginTop: 3 }]}>
+                      {durationLabel(p.duration_days)}
+                      {perMonth ? ` · ${money(perMonth, p.currency)}/month` : ''}
+                    </Text>
+                    <Text style={[Type.title2, { color: theme.text, marginTop: 8 }]}>{money(p.price_cents, p.currency)}</Text>
+                  </View>
+                  <Button
+                    label={active ? 'Renew' : 'Subscribe'}
+                    size="md"
+                    variant={active ? 'secondary' : 'primary'}
+                    loading={busyId === p.id}
+                    onPress={() => subscribe(p)}
+                  />
+                </Card>
+              );
+            })
+          )}
+        </>
+      )}
+    </Screen>
   );
 }
 
-function createStyles(theme: (typeof Colors)['light']) {
-  return StyleSheet.create({
-    safeArea: {
-      flex: 1,
-      backgroundColor: theme.background,
-    },
-    container: {
-      padding: 20,
-      paddingBottom: 32,
-    },
-    header: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 14,
-      marginBottom: 25,
-    },
-    backButton: {
-      width: 42,
-      height: 42,
-      borderRadius: 14,
-      backgroundColor: theme.card,
-      borderWidth: 1,
-      borderColor: theme.border,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    backText: {
-      fontSize: 32,
-      lineHeight: 36,
-      color: theme.text,
-      marginTop: -4,
-    },
-    heading: {
-      fontSize: 25,
-      fontWeight: '800',
-      color: theme.text,
-    },
-    subtitle: {
-      fontSize: 12,
-      color: theme.secondaryText,
-      marginTop: 4,
-    },
-    activeCard: {
-      backgroundColor: theme.primary,
-      borderRadius: 23,
-      padding: 21,
-      marginBottom: 28,
-    },
-    activeTop: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      alignItems: 'flex-start',
-      gap: 10,
-    },
-    activeLabel: {
-      fontSize: 10,
-      fontWeight: '700',
-      letterSpacing: 1.1,
-      color: '#FFFFFF',
-      opacity: 0.8,
-    },
-    activePlan: {
-      fontSize: 25,
-      fontWeight: '800',
-      color: '#FFFFFF',
-      marginTop: 9,
-    },
-    activeBadge: {
-      backgroundColor: '#D7E9D9',
-      paddingHorizontal: 10,
-      paddingVertical: 6,
-      borderRadius: 20,
-    },
-    activeBadgeText: {
-      color: '#315F4B',
-      fontSize: 10,
-      fontWeight: '800',
-    },
-    divider: {
-      height: 1,
-      backgroundColor: 'rgba(255,255,255,0.25)',
-      marginVertical: 21,
-    },
-    validityRow: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      gap: 12,
-    },
-    detailLabel: {
-      color: '#FFFFFF',
-      opacity: 0.8,
-      fontSize: 11,
-      marginBottom: 6,
-    },
-    detailValue: {
-      color: '#FFFFFF',
-      fontWeight: '700',
-      fontSize: 14,
-    },
-    progressBackground: {
-      height: 6,
-      backgroundColor: 'rgba(255,255,255,0.25)',
-      borderRadius: 10,
-      overflow: 'hidden',
-      marginTop: 23,
-    },
-    progressFill: {
-      width: '85%',
-      height: '100%',
-      backgroundColor: '#FFFFFF',
-      borderRadius: 10,
-    },
-    remainingText: {
-      color: '#FFFFFF',
-      opacity: 0.8,
-      fontSize: 10,
-      marginTop: 10,
-      lineHeight: 15,
-    },
-    sectionTitle: {
-      fontSize: 19,
-      fontWeight: '800',
-      color: theme.text,
-    },
-    benefitsCard: {
-      backgroundColor: theme.card,
-      borderRadius: 18,
-      borderWidth: 1,
-      borderColor: theme.border,
-      padding: 17,
-      marginTop: 14,
-      marginBottom: 28,
-    },
-    benefitRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      marginVertical: 8,
-      gap: 12,
-    },
-    checkCircle: {
-      width: 25,
-      height: 25,
-      borderRadius: 13,
-      backgroundColor: theme.inputBackground,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    checkText: {
-      color: theme.primary,
-      fontSize: 14,
-      fontWeight: '800',
-    },
-    benefitText: {
-      color: theme.text,
-      fontSize: 13,
-      fontWeight: '500',
-      flex: 1,
-    },
-    plansHeader: {
-      marginBottom: 14,
-    },
-    plansCaption: {
-      color: theme.secondaryText,
-      fontSize: 12,
-      marginTop: 5,
-    },
-    planCard: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      alignItems: 'center',
-      backgroundColor: theme.card,
-      borderWidth: 1,
-      borderColor: theme.border,
-      borderRadius: 18,
-      padding: 16,
-      marginBottom: 12,
-      gap: 10,
-    },
-    popularPlan: {
-      borderColor: theme.primary,
-      borderWidth: 2,
-    },
-    planInfo: {
-      flex: 1,
-    },
-    planNameRow: {
-      flexDirection: 'row',
-      flexWrap: 'wrap',
-      alignItems: 'center',
-      gap: 8,
-    },
-    planName: {
-      fontSize: 15,
-      fontWeight: '800',
-      color: theme.text,
-    },
-    popularBadge: {
-      backgroundColor: theme.inputBackground,
-      paddingHorizontal: 7,
-      paddingVertical: 4,
-      borderRadius: 6,
-    },
-    popularBadgeText: {
-      color: theme.primary,
-      fontSize: 8,
-      fontWeight: '800',
-    },
-    planDuration: {
-      color: theme.secondaryText,
-      fontSize: 11,
-      marginTop: 5,
-    },
-    planDescription: {
-      color: theme.secondaryText,
-      fontSize: 10,
-      marginTop: 5,
-      lineHeight: 15,
-    },
-    priceContainer: {
-      alignItems: 'flex-end',
-    },
-    planPrice: {
-      fontSize: 20,
-      fontWeight: '800',
-      color: theme.primary,
-    },
-    perMonth: {
-      fontSize: 10,
-      color: theme.secondaryText,
-      marginTop: 4,
-    },
-    noteCard: {
-      padding: 17,
-      backgroundColor: theme.inputBackground,
-      borderRadius: 17,
-      marginTop: 12,
-    },
-    noteTitle: {
-      fontSize: 14,
-      fontWeight: '800',
-      color: theme.text,
-      marginBottom: 7,
-    },
-    noteText: {
-      color: theme.secondaryText,
-      fontSize: 12,
-      lineHeight: 19,
-    },
-    disclaimer: {
-      color: theme.secondaryText,
-      fontSize: 10,
-      textAlign: 'center',
-      marginTop: 18,
-    },
-  });
-}
-
+const styles = StyleSheet.create({
+  hero: { padding: 20, marginBottom: 18 },
+  heroTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  daysRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, marginTop: 10 },
+  track: { height: 8, borderRadius: 4, marginTop: 12, overflow: 'hidden' },
+  fill: { height: '100%', borderRadius: 4 },
+  plan: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 10 },
+});

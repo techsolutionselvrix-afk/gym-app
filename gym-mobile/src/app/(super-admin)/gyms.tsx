@@ -1,802 +1,244 @@
-import React, { useEffect, useState } from 'react';
-import {
-  View,
-  Text,
-  StyleSheet,
-  ScrollView,
-  Pressable,
-  TextInput,
-  Modal,
-  Alert,
-  useColorScheme,
-} from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { Ionicons } from '@expo/vector-icons';
+import { useCallback, useMemo, useState } from 'react';
+import { Linking, View } from 'react-native';
+import { useFocusEffect } from 'expo-router';
 import { useAppTheme } from '@/context/ThemeContext';
-import { Api, ApiError, Gym as ApiGym } from '@/lib/api';
+import { Api, ApiError, Gym } from '@/lib/api';
+import { mapsUrl } from '@/lib/location';
+import { showConfirm } from '@/components/ConfirmDialog';
+import {
+  Avatar,
+  Banner,
+  Button,
+  EmptyState,
+  FilterChips,
+  IconButton,
+  ListGroup,
+  ListRow,
+  Loading,
+  PageHeader,
+  Screen,
+  SearchField,
+  Sheet,
+  StatusPill,
+  TextField,
+  type Tone,
+} from '@/components/ui/kit';
 
-type Gym = {
-  id: string;
-  name: string;
-  owner: string;
-  email: string;
-  phone: string;
-  location: string;
-  plan: string;
-  status: 'Active' | 'Disabled';
-  subscription: 'Paid' | 'Pending';
-};
+type Filter = 'all' | 'active' | 'trial' | 'suspended';
+const DAY = 86400000;
 
-const fromApi = (g: ApiGym): Gym => ({
-  id: g.id,
-  name: g.name,
-  owner: g.email ?? '',
-  email: g.email ?? '',
-  phone: g.phone ?? '',
-  location: g.address ?? '',
-  plan: g.status === 'active' ? 'Active plan' : 'Trial',
-  status: g.status === 'suspended' ? 'Disabled' : 'Active',
-  subscription: g.status === 'active' ? 'Paid' : 'Pending',
-});
+const statusTone = (s: Gym['status']): Tone => (s === 'active' ? 'accent' : s === 'trial' ? 'warning' : 'danger');
+const fmtDate = (s?: string | null) =>
+  s ? new Date(s).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '—';
 
-export default function GymsScreen() {
+export default function SuperAdminGymsScreen() {
   const { theme } = useAppTheme();
-
+  const [gyms, setGyms] = useState<Gym[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState('All');
-  const [modalVisible, setModalVisible] = useState(false);
-  const [selectedGym, setSelectedGym] = useState<Gym | null>(null);
+  const [filter, setFilter] = useState<Filter>('all');
+  const [selected, setSelected] = useState<Gym | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<{ tone: Tone; text: string } | null>(null);
 
-  const [gymName, setGymName] = useState('');
-  const [ownerName, setOwnerName] = useState('');
+  const [addOpen, setAddOpen] = useState(false);
+  const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
-  const [location, setLocation] = useState('');
+  const [address, setAddress] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [errors, setErrors] = useState<Record<string, string>>({});
 
-  const [gyms, setGyms] = useState<Gym[]>([]);
-
-  useEffect(() => {
-    let active = true;
-    Api.listGyms()
-      .then((rows) => { if (active) setGyms(rows.map(fromApi)); })
-      .catch(() => {});
-    return () => { active = false; };
+  const load = useCallback(async () => {
+    const rows = await Api.listGyms().catch(() => [] as Gym[]);
+    setGyms(rows ?? []);
+    setLoading(false);
+    setRefreshing(false);
   }, []);
 
-  const totalGyms = gyms.length;
-  const activeGyms = gyms.filter(gym => gym.status === 'Active').length;
-  const disabledGyms = gyms.filter(gym => gym.status === 'Disabled').length;
+  useFocusEffect(useCallback(() => { load(); }, [load]));
 
-  const filteredGyms = gyms.filter(gym => {
-    const matchesSearch =
-      gym.name.toLowerCase().includes(search.toLowerCase()) ||
-      gym.owner.toLowerCase().includes(search.toLowerCase());
+  const counts = useMemo(() => ({
+    all: gyms.length,
+    active: gyms.filter((g) => g.status === 'active').length,
+    trial: gyms.filter((g) => g.status === 'trial').length,
+    suspended: gyms.filter((g) => g.status === 'suspended').length,
+  }), [gyms]);
 
-    const matchesFilter =
-      filter === 'All' ||
-      gym.status === filter;
+  const list = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return gyms.filter((g) =>
+      (filter === 'all' || g.status === filter) &&
+      (!q || g.name.toLowerCase().includes(q) || (g.email ?? '').toLowerCase().includes(q)));
+  }, [gyms, search, filter]);
 
-    return matchesSearch && matchesFilter;
-  });
+  const subLeft = (g: Gym) =>
+    g.subscription_ends_at ? Math.ceil((new Date(g.subscription_ends_at).getTime() - Date.now()) / DAY) : null;
+
+  const setStatus = (g: Gym, status: Gym['status']) => {
+    const verb = status === 'suspended' ? 'Suspend' : status === 'active' ? (g.status === 'trial' ? 'Activate' : 'Reactivate') : 'Update';
+    showConfirm({
+      title: `${verb} ${g.name}?`,
+      message: status === 'suspended'
+        ? 'The owner and members lose access until you reactivate it.'
+        : 'The gym gets full access again.',
+      confirmText: verb,
+      destructive: status === 'suspended',
+      onConfirm: async () => {
+        setBusy(true);
+        try {
+          const updated = await Api.updateGym(g.id, { status } as Partial<Gym>);
+          setGyms((prev) => prev.map((x) => (x.id === g.id ? updated : x)));
+          setSelected(updated);
+          setNotice({ tone: 'accent', text: `${g.name} is now ${status}.` });
+        } catch (e) {
+          setNotice({ tone: 'danger', text: e instanceof ApiError ? e.message : (e as Error).message });
+        } finally {
+          setBusy(false);
+        }
+      },
+    });
+  };
 
   const addGym = async () => {
-    if (
-      !gymName.trim() ||
-      !ownerName.trim() ||
-      !email.trim() ||
-      !phone.trim() ||
-      !location.trim()
-    ) {
-      Alert.alert('Missing Details', 'Please fill all the fields.');
-      return;
-    }
+    const next: Record<string, string> = {};
+    if (name.trim().length < 2) next.name = 'Enter the gym’s name.';
+    if (email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) next.email = 'Enter a valid email.';
+    setErrors(next);
+    if (Object.keys(next).length) return;
+
+    setSaving(true);
     try {
       const created = await Api.createGym({
-        name: gymName.trim(),
-        email: email.trim(),
-        phone: phone.trim(),
-        address: location.trim(),
+        name: name.trim(),
+        email: email.trim() || undefined,
+        phone: phone.trim() || undefined,
+        address: address.trim() || undefined,
       });
-      setGyms(prev => [fromApi(created), ...prev]);
-      setGymName(''); setOwnerName(''); setEmail(''); setPhone(''); setLocation('');
-      setModalVisible(false);
-      Alert.alert('Success', 'Gym added successfully.');
+      setGyms((prev) => [created, ...prev]);
+      setName(''); setEmail(''); setPhone(''); setAddress(''); setErrors({});
+      setAddOpen(false);
+      setNotice({ tone: 'accent', text: `${created.name} created. Share its join code with the owner.` });
     } catch (e) {
-      const msg = e instanceof ApiError ? e.message : (e as Error).message;
-      Alert.alert('Could not add gym', msg || 'Please try again.');
+      setErrors({ form: e instanceof ApiError ? e.message : (e as Error).message });
+    } finally {
+      setSaving(false);
     }
   };
 
-  const toggleGymStatus = async (id: string) => {
-    const current = gyms.find(g => g.id === id);
-    if (!current) return;
-    const nextStatus = current.status === 'Active' ? 'suspended' : 'active';
-    try {
-      const updated = await Api.updateGym(id, { status: nextStatus as any });
-      setGyms(prev => prev.map(g => g.id === id ? fromApi(updated) : g));
-    } catch (e) {
-      const msg = e instanceof ApiError ? e.message : (e as Error).message;
-      Alert.alert('Could not update gym', msg || 'Please try again.');
-    }
-  };
-
-  const showGymActions = (gym: Gym) => {
-    Alert.alert(
-      gym.name,
-      'Select an action',
-      [
-        {
-          text: 'View Details',
-          onPress: () => setSelectedGym(gym),
-        },
-        {
-          text: gym.status === 'Active' ? 'Disable Gym' : 'Enable Gym',
-          style: gym.status === 'Active' ? 'destructive' : 'default',
-          onPress: () =>
-            Alert.alert(
-              'Confirm Action',
-              `Are you sure you want to ${
-                gym.status === 'Active' ? 'disable' : 'enable'
-              } ${gym.name}?`,
-              [
-                { text: 'Cancel', style: 'cancel' },
-                {
-                  text: 'Confirm',
-                  onPress: () => toggleGymStatus(gym.id),
-                },
-              ]
-            ),
-        },
-        { text: 'Cancel', style: 'cancel' },
-      ]
-    );
-  };
+  const sel = selected;
+  const selLeft = sel ? subLeft(sel) : null;
 
   return (
-    <SafeAreaView
-      style={[styles.container, { backgroundColor: theme.background }]}
-      edges={['top']}
-    >
-      <ScrollView showsVerticalScrollIndicator={false}>
+    <Screen refreshing={refreshing} onRefresh={() => { setRefreshing(true); load(); }}>
+      <PageHeader
+        title="Gyms"
+        subtitle={`${gyms.length} on GymSync`}
+        right={<IconButton icon="add" accent onPress={() => setAddOpen(true)} accessibilityLabel="Add gym" />}
+      />
 
-        {/* Header */}
-        <View style={styles.header}>
-          <View>
-            <Text style={[styles.heading, { color: theme.text }]}>
-              Gym Management
-            </Text>
-            <Text style={[styles.subtitle, { color: theme.secondaryText }]}>
-              Manage all registered gyms
-            </Text>
-          </View>
+      {notice ? <Banner tone={notice.tone} title={notice.text} onPress={() => setNotice(null)} /> : null}
 
-          <Pressable
-            style={[styles.addButton, { backgroundColor: theme.primary }]}
-            onPress={() => setModalVisible(true)}
-          >
-            <Ionicons name="add" size={20} color="#FFFFFF" />
-            <Text style={styles.addButtonText}>Add Gym</Text>
-          </Pressable>
-        </View>
+      <SearchField value={search} onChangeText={setSearch} placeholder="Search gym or email" />
+      <FilterChips
+        options={[
+          { key: 'all', label: `All · ${counts.all}` },
+          { key: 'active', label: `Active · ${counts.active}` },
+          { key: 'trial', label: `Trial · ${counts.trial}` },
+          { key: 'suspended', label: `Suspended · ${counts.suspended}` },
+        ]}
+        value={filter}
+        onChange={setFilter}
+      />
 
-        {/* Statistics */}
-        <View style={styles.statsRow}>
-          <View style={[styles.statCard, { backgroundColor: theme.card }]}>
-            <View style={[styles.statIcon, { backgroundColor: '#EDE9FE' }]}>
-              <Ionicons name="business-outline" size={20} color="#7C3AED" />
-            </View>
-            <Text style={[styles.statNumber, { color: theme.text }]}>
-              {totalGyms}
-            </Text>
-            <Text style={[styles.statLabel, { color: theme.secondaryText }]}>
-              Total Gyms
-            </Text>
-          </View>
+      {loading ? (
+        <Loading />
+      ) : list.length === 0 ? (
+        <EmptyState icon="business-outline" title={search ? 'No matches' : 'No gyms here'}
+          body={search ? 'Try a different name or email.' : undefined} />
+      ) : (
+        <ListGroup>
+          {list.map((g) => {
+            const left = subLeft(g);
+            return (
+              <ListRow
+                key={g.id}
+                leading={<Avatar name={g.name} />}
+                title={g.name}
+                subtitle={
+                  left == null ? (g.email || 'No contact email')
+                  : left <= 0 ? 'Subscription expired'
+                  : `Subscription: ${left} day${left === 1 ? '' : 's'} left`
+                }
+                right={<StatusPill label={g.status} tone={statusTone(g.status)} />}
+                onPress={() => setSelected(g)}
+              />
+            );
+          })}
+        </ListGroup>
+      )}
 
-          <View style={[styles.statCard, { backgroundColor: theme.card }]}>
-            <View style={[styles.statIcon, { backgroundColor: '#DCFCE7' }]}>
-              <Ionicons name="checkmark-circle-outline" size={20} color="#16A34A" />
-            </View>
-            <Text style={[styles.statNumber, { color: theme.text }]}>
-              {activeGyms}
-            </Text>
-            <Text style={[styles.statLabel, { color: theme.secondaryText }]}>
-              Active
-            </Text>
-          </View>
-
-          <View style={[styles.statCard, { backgroundColor: theme.card }]}>
-            <View style={[styles.statIcon, { backgroundColor: '#FEE2E2' }]}>
-              <Ionicons name="ban-outline" size={20} color="#DC2626" />
-            </View>
-            <Text style={[styles.statNumber, { color: theme.text }]}>
-              {disabledGyms}
-            </Text>
-            <Text style={[styles.statLabel, { color: theme.secondaryText }]}>
-              Disabled
-            </Text>
-          </View>
-        </View>
-
-        {/* Search */}
-        <View
-          style={[
-            styles.searchBox,
-            {
-              backgroundColor: theme.card,
-              borderColor: theme.border,
-            },
-          ]}
-        >
-          <Ionicons name="search-outline" size={20} color={theme.secondaryText} />
-          <TextInput
-            style={[styles.searchInput, { color: theme.text }]}
-            placeholder="Search gym or owner..."
-            placeholderTextColor={theme.secondaryText}
-            value={search}
-            onChangeText={setSearch}
-          />
-          {search.length > 0 && (
-            <Pressable onPress={() => setSearch('')}>
-              <Ionicons name="close-circle" size={19} color={theme.secondaryText} />
-            </Pressable>
-          )}
-        </View>
-
-        {/* Filters */}
-        <View style={styles.filterRow}>
-          {['All', 'Active', 'Disabled'].map(item => (
-            <Pressable
-              key={item}
-              onPress={() => setFilter(item)}
-              style={[
-                styles.filterButton,
-                {
-                  backgroundColor:
-                    filter === item ? theme.primary : theme.card,
-                  borderColor:
-                    filter === item ? theme.primary : theme.border,
-                },
-              ]}
-            >
-              <Text
-                style={{
-                  color: filter === item ? '#FFFFFF' : theme.text,
-                  fontWeight: '600',
-                  fontSize: 12,
-                }}
-              >
-                {item}
-              </Text>
-            </Pressable>
-          ))}
-        </View>
-
-        {/* Gym List */}
-        <View style={styles.listHeader}>
-          <Text style={[styles.sectionTitle, { color: theme.text }]}>
-            Registered Gyms
-          </Text>
-          <Text style={[styles.resultCount, { color: theme.secondaryText }]}>
-            {filteredGyms.length} results
-          </Text>
-        </View>
-
-        {filteredGyms.length === 0 ? (
-          <View style={[styles.emptyState, { backgroundColor: theme.card }]}>
-            <Ionicons name="business-outline" size={38} color={theme.secondaryText} />
-            <Text style={[styles.emptyTitle, { color: theme.text }]}>
-              No Gyms Found
-            </Text>
-            <Text style={[styles.emptySubtitle, { color: theme.secondaryText }]}>
-              Try changing your search or filter.
-            </Text>
-          </View>
-        ) : (
-          filteredGyms.map(gym => (
-            <View
-              key={gym.id}
-              style={[
-                styles.gymCard,
-                {
-                  backgroundColor: theme.card,
-                  borderColor: theme.border,
-                },
-              ]}
-            >
-              <View style={styles.gymTop}>
-                <View style={[styles.gymIcon, { backgroundColor: theme.inputBackground }]}>
-                  <Ionicons name="barbell-outline" size={25} color={theme.primary} />
-                </View>
-
-                <View style={styles.gymInfo}>
-                  <Text style={[styles.gymName, { color: theme.text }]}>
-                    {gym.name}
-                  </Text>
-                  <Text style={[styles.ownerName, { color: theme.secondaryText }]}>
-                    Owner: {gym.owner}
-                  </Text>
-                </View>
-
-                <Pressable onPress={() => showGymActions(gym)}>
-                  <Ionicons name="ellipsis-vertical" size={21} color={theme.secondaryText} />
-                </Pressable>
-              </View>
-
-              <View style={styles.gymDetails}>
-                <View style={styles.detailItem}>
-                  <Ionicons name="location-outline" size={16} color={theme.secondaryText} />
-                  <Text style={[styles.detailText, { color: theme.secondaryText }]}>
-                    {gym.location}
-                  </Text>
-                </View>
-
-                <View style={styles.detailItem}>
-                  <Ionicons name="call-outline" size={15} color={theme.secondaryText} />
-                  <Text style={[styles.detailText, { color: theme.secondaryText }]}>
-                    {gym.phone}
-                  </Text>
-                </View>
-              </View>
-
-              <View style={[styles.divider, { backgroundColor: theme.border }]} />
-
-              <View style={styles.bottomDetails}>
-                <View>
-                  <Text style={[styles.smallLabel, { color: theme.secondaryText }]}>
-                    SUBSCRIPTION PLAN
-                  </Text>
-                  <Text style={[styles.planName, { color: theme.text }]}>
-                    {gym.plan}
-                  </Text>
-                </View>
-
-                <View style={styles.badges}>
-                  <View
-                    style={[
-                      styles.statusBadge,
-                      {
-                        backgroundColor:
-                          gym.status === 'Active' ? '#DCFCE7' : '#FEE2E2',
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={{
-                        color: gym.status === 'Active' ? '#15803D' : '#DC2626',
-                        fontSize: 10,
-                        fontWeight: '700',
-                      }}
-                    >
-                      {gym.status}
-                    </Text>
-                  </View>
-
-                  <View
-                    style={[
-                      styles.statusBadge,
-                      {
-                        backgroundColor:
-                          gym.subscription === 'Paid' ? '#DBEAFE' : '#FEF3C7',
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={{
-                        color: gym.subscription === 'Paid' ? '#1D4ED8' : '#B45309',
-                        fontSize: 10,
-                        fontWeight: '700',
-                      }}
-                    >
-                      {gym.subscription}
-                    </Text>
-                  </View>
-                </View>
-              </View>
-            </View>
-          ))
-        )}
-
-        <View style={{ height: 25 }} />
-      </ScrollView>
-
-      {/* Add Gym Modal */}
-      <Modal
-        visible={modalVisible}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setModalVisible(false)}
-      >
-        <View style={styles.modalOverlay}>
-          <View style={[styles.modalContent, { backgroundColor: theme.card }]}>
-            <View style={styles.modalHeader}>
-              <Text style={[styles.modalTitle, { color: theme.text }]}>
-                Add New Gym
-              </Text>
-
-              <Pressable onPress={() => setModalVisible(false)}>
-                <Ionicons name="close" size={24} color={theme.text} />
-              </Pressable>
-            </View>
-
-            {[
-              {
-                label: 'Gym Name',
-                value: gymName,
-                setter: setGymName,
-                placeholder: 'Enter gym name',
-              },
-              {
-                label: 'Owner Name',
-                value: ownerName,
-                setter: setOwnerName,
-                placeholder: 'Enter owner name',
-              },
-              {
-                label: 'Email Address',
-                value: email,
-                setter: setEmail,
-                placeholder: 'Enter email address',
-              },
-              {
-                label: 'Phone Number',
-                value: phone,
-                setter: setPhone,
-                placeholder: 'Enter phone number',
-              },
-              {
-                label: 'Location',
-                value: location,
-                setter: setLocation,
-                placeholder: 'Enter city and state',
-              },
-            ].map(field => (
-              <View key={field.label}>
-                <Text style={[styles.inputLabel, { color: theme.text }]}>
-                  {field.label}
-                </Text>
-
-                <TextInput
-                  style={[
-                    styles.input,
-                    {
-                      color: theme.text,
-                      backgroundColor: theme.inputBackground,
-                      borderColor: theme.border,
-                    },
-                  ]}
-                  placeholder={field.placeholder}
-                  placeholderTextColor={theme.secondaryText}
-                  value={field.value}
-                  onChangeText={field.setter}
-                  keyboardType={
-                    field.label === 'Email Address'
-                      ? 'email-address'
-                      : field.label === 'Phone Number'
-                      ? 'phone-pad'
-                      : 'default'
-                  }
-                  autoCapitalize={
-                    field.label === 'Email Address' ? 'none' : 'words'
-                  }
-                />
-              </View>
-            ))}
-
-            <Pressable
-              style={[styles.saveButton, { backgroundColor: theme.primary }]}
-              onPress={addGym}
-            >
-              <Text style={styles.saveButtonText}>Add Gym</Text>
-            </Pressable>
-          </View>
-        </View>
-      </Modal>
-
-      {/* Gym Details Modal */}
-      <Modal
-        visible={selectedGym !== null}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setSelectedGym(null)}
-      >
-        <View style={styles.modalOverlay}>
-          <View style={[styles.modalContent, { backgroundColor: theme.card }]}>
-            <View style={styles.modalHeader}>
-              <Text style={[styles.modalTitle, { color: theme.text }]}>
-                Gym Details
-              </Text>
-              <Pressable onPress={() => setSelectedGym(null)}>
-                <Ionicons name="close" size={24} color={theme.text} />
-              </Pressable>
-            </View>
-
-            {selectedGym && (
-              <>
-                <Text style={[styles.detailHeading, { color: theme.text }]}>
-                  {selectedGym.name}
-                </Text>
-
-                {[
-                  ['Owner', selectedGym.owner],
-                  ['Email', selectedGym.email],
-                  ['Phone', selectedGym.phone],
-                  ['Location', selectedGym.location],
-                  ['Plan', selectedGym.plan],
-                  ['Status', selectedGym.status],
-                  ['Payment', selectedGym.subscription],
-                ].map(([label, value]) => (
-                  <View key={label} style={styles.detailModalRow}>
-                    <Text style={[styles.detailModalLabel, { color: theme.secondaryText }]}>
-                      {label}
-                    </Text>
-                    <Text style={[styles.detailModalValue, { color: theme.text }]}>
-                      {value}
-                    </Text>
-                  </View>
-                ))}
-              </>
+      <Sheet
+        visible={!!sel}
+        onClose={() => setSelected(null)}
+        title={sel?.name ?? ''}
+        subtitle={sel ? `Status: ${sel.status}` : undefined}
+        footer={sel ? (
+          <View style={{ gap: 10 }}>
+            {sel.status === 'trial' ? (
+              <Button label="Activate gym" icon="checkmark-circle-outline" loading={busy}
+                onPress={() => setStatus(sel, 'active')} />
+            ) : null}
+            {sel.status === 'suspended' ? (
+              <Button label="Reactivate gym" icon="refresh-outline" loading={busy}
+                onPress={() => setStatus(sel, 'active')} />
+            ) : (
+              <Button label="Suspend gym" icon="ban-outline" variant="danger" loading={busy}
+                onPress={() => setStatus(sel, 'suspended')} />
             )}
           </View>
-        </View>
-      </Modal>
-    </SafeAreaView>
+        ) : undefined}
+      >
+        {sel ? (
+          <ListGroup style={{ backgroundColor: theme.elevated, marginBottom: 8 }}>
+            <ListRow icon="mail-outline" title="Contact email" subtitle={sel.email || 'Not added'} />
+            <ListRow icon="call-outline" title="Phone" subtitle={sel.phone || 'Not added'} />
+            <ListRow
+              icon="location-outline"
+              title="Location"
+              subtitle={sel.address || (sel.latitude != null ? 'Pin set — tap to open map' : 'Not set')}
+              onPress={sel.latitude != null && sel.longitude != null
+                ? () => Linking.openURL(mapsUrl(sel.latitude!, sel.longitude!)).catch(() => {})
+                : undefined}
+            />
+            <ListRow icon="key-outline" title="Join code" subtitle={sel.join_code || '—'} />
+            <ListRow
+              icon="card-outline"
+              iconTone={selLeft != null && selLeft <= 7 ? 'warning' : 'accent'}
+              title="GymSync subscription"
+              subtitle={selLeft == null ? 'Not set' : selLeft <= 0 ? `Expired ${fmtDate(sel.subscription_ends_at)}` : `Ends ${fmtDate(sel.subscription_ends_at)} · ${selLeft}d left`}
+            />
+          </ListGroup>
+        ) : null}
+      </Sheet>
+
+      <Sheet
+        visible={addOpen}
+        onClose={() => setAddOpen(false)}
+        title="Add a gym"
+        subtitle="Usually owners create their own gym when they sign up. Use this to set one up for them."
+        footer={<Button label="Create gym" icon="checkmark" onPress={addGym} loading={saving} />}
+      >
+        <TextField label="Gym name" icon="business-outline" value={name} autoCapitalize="words"
+          onChangeText={(t) => { setName(t); setErrors((e) => ({ ...e, name: '' })); }} error={errors.name} />
+        <TextField label="Contact email · optional" icon="mail-outline" value={email} autoCapitalize="none"
+          keyboardType="email-address" onChangeText={(t) => { setEmail(t); setErrors((e) => ({ ...e, email: '' })); }}
+          error={errors.email} />
+        <TextField label="Phone · optional" icon="call-outline" value={phone} keyboardType="phone-pad" onChangeText={setPhone} />
+        <TextField label="Address · optional" icon="location-outline" value={address} onChangeText={setAddress} />
+        {errors.form ? <Banner tone="danger" icon="alert-circle" title={errors.form} /> : null}
+      </Sheet>
+    </Screen>
   );
 }
-
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-  },
-  header: {
-    paddingHorizontal: 20,
-    paddingTop: 15,
-    paddingBottom: 20,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  heading: {
-    fontSize: 23,
-    fontWeight: '800',
-  },
-  subtitle: {
-    fontSize: 12,
-    marginTop: 5,
-  },
-  addButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderRadius: 10,
-    gap: 4,
-  },
-  addButtonText: {
-    color: '#FFFFFF',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  statsRow: {
-    flexDirection: 'row',
-    paddingHorizontal: 14,
-    gap: 9,
-  },
-  statCard: {
-    flex: 1,
-    borderRadius: 13,
-    padding: 12,
-  },
-  statIcon: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 9,
-  },
-  statNumber: {
-    fontSize: 23,
-    fontWeight: '800',
-  },
-  statLabel: {
-    fontSize: 11,
-    marginTop: 3,
-  },
-  searchBox: {
-    marginHorizontal: 16,
-    marginTop: 20,
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderWidth: 1,
-    borderRadius: 11,
-    paddingHorizontal: 12,
-    height: 47,
-    gap: 9,
-  },
-  searchInput: {
-    flex: 1,
-    fontSize: 13,
-  },
-  filterRow: {
-    flexDirection: 'row',
-    gap: 9,
-    paddingHorizontal: 16,
-    marginTop: 15,
-  },
-  filterButton: {
-    borderWidth: 1,
-    borderRadius: 20,
-    paddingHorizontal: 17,
-    paddingVertical: 9,
-  },
-  listHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginHorizontal: 18,
-    marginTop: 25,
-    marginBottom: 13,
-  },
-  sectionTitle: {
-    fontSize: 17,
-    fontWeight: '700',
-  },
-  resultCount: {
-    fontSize: 12,
-  },
-  gymCard: {
-    marginHorizontal: 16,
-    marginBottom: 13,
-    borderRadius: 15,
-    borderWidth: 1,
-    padding: 15,
-  },
-  gymTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 11,
-  },
-  gymIcon: {
-    width: 47,
-    height: 47,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  gymInfo: {
-    flex: 1,
-  },
-  gymName: {
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  ownerName: {
-    fontSize: 11,
-    marginTop: 4,
-  },
-  gymDetails: {
-    marginTop: 15,
-    gap: 8,
-  },
-  detailItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-  },
-  detailText: {
-    fontSize: 12,
-  },
-  divider: {
-    height: 1,
-    marginVertical: 14,
-  },
-  bottomDetails: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    gap: 8,
-  },
-  smallLabel: {
-    fontSize: 9,
-    fontWeight: '600',
-  },
-  planName: {
-    fontSize: 13,
-    fontWeight: '700',
-    marginTop: 4,
-  },
-  badges: {
-    alignItems: 'flex-end',
-    gap: 6,
-  },
-  statusBadge: {
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-    borderRadius: 20,
-  },
-  emptyState: {
-    marginHorizontal: 16,
-    padding: 30,
-    borderRadius: 14,
-    alignItems: 'center',
-  },
-  emptyTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-    marginTop: 12,
-  },
-  emptySubtitle: {
-    fontSize: 12,
-    marginTop: 5,
-    textAlign: 'center',
-  },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
-    justifyContent: 'center',
-    padding: 18,
-  },
-  modalContent: {
-    borderRadius: 18,
-    padding: 20,
-    maxHeight: '90%',
-  },
-  modalHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 15,
-  },
-  modalTitle: {
-    fontSize: 20,
-    fontWeight: '800',
-  },
-  inputLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-    marginTop: 10,
-    marginBottom: 6,
-  },
-  input: {
-    borderWidth: 1,
-    borderRadius: 9,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 13,
-  },
-  saveButton: {
-    marginTop: 22,
-    paddingVertical: 14,
-    alignItems: 'center',
-    borderRadius: 10,
-  },
-  saveButtonText: {
-    color: '#FFFFFF',
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  detailHeading: {
-    fontSize: 18,
-    fontWeight: '800',
-    marginBottom: 15,
-  },
-  detailModalRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    paddingVertical: 11,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: '#999999',
-    gap: 10,
-  },
-  detailModalLabel: {
-    fontSize: 12,
-  },
-  detailModalValue: {
-    fontSize: 12,
-    fontWeight: '600',
-    flexShrink: 1,
-    textAlign: 'right',
-  },
-});

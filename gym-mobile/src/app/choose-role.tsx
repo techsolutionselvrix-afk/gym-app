@@ -1,231 +1,79 @@
-
-import {
-  View,
-  Text,
-  Pressable,
-  StyleSheet,
-  StatusBar,
-  ScrollView,
-} from 'react-native';
-import { router } from 'expo-router';
+import { View, Text, StyleSheet } from 'react-native';
+import { router, useLocalSearchParams } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
 import { useAppTheme } from '@/context/ThemeContext';
+import { Card, IconWell, Screen, TopBar, Type, type IconName } from '@/components/ui/kit';
+
+const ROLES: { id: 'member' | 'owner'; icon: IconName; title: string; body: string; points: string[] }[] = [
+  {
+    id: 'member',
+    icon: 'person-outline',
+    title: 'I train at a gym',
+    body: 'Track check-ins, streaks and your membership.',
+    points: ['QR check-in', 'Renew your plan', 'Gym calendar'],
+  },
+  {
+    id: 'owner',
+    icon: 'business-outline',
+    title: 'I run a gym',
+    body: 'Manage members, plans, renewals and classes.',
+    points: ['Member list', 'Plans & offers', 'Payments'],
+  },
+];
 
 export default function ChooseRoleScreen() {
-  const { theme, themeMode } = useAppTheme();
+  const { theme } = useAppTheme();
+  const { intent } = useLocalSearchParams<{ intent?: string }>();
+  const signingUp = intent === 'signup';
 
-  const roles = [
-    {
-      id: 'member',
-      icon: '👤',
-      title: 'Gym Member',
-      description:
-        'Track your workouts, attendance, membership, and fitness progress.',
-    },
-    {
-      id: 'owner',
-      icon: '🏋️',
-      title: 'Gym Owner',
-      description:
-        'Manage your gym, members, membership plans, and daily operations.',
-    },
-  ];
-
-
-const handleRoleSelect = (role: string) => {
-  console.log('Selected role on Choose Role page:', role);
-  router.push({
-    pathname: '/(auth)/login',
-    params: { role },
-  });
-};
-
-
+  // Reached from "Get started" (intent=signup) or after signing out / an
+  // expired session (no intent). New users go to register, others to login.
+  const pick = (role: string) => {
+    router.push({
+      pathname: signingUp ? '/(auth)/register' : '/(auth)/login',
+      params: { role },
+    });
+  };
 
   return (
-    <View style={[styles.screen, { backgroundColor: theme.background }]}>
-      <StatusBar
-        barStyle={themeMode === 'dark' ? 'light-content' : 'dark-content'}
-      />
+    <Screen narrow edges={['top', 'bottom']}>
+      <TopBar backTo="/" />
 
-      <ScrollView
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-      >
-        <Pressable onPress={() => router.back()} style={styles.backButton}>
-          <Text style={[styles.backText, { color: theme.text }]}>
-            ← Back
-          </Text>
-        </Pressable>
+      <Text style={[Type.title1, { color: theme.text }]}>How will you use GymSync?</Text>
+      <Text style={[Type.body, { color: theme.secondaryText, marginTop: 8, marginBottom: 24 }]}>
+        {signingUp ? 'Pick one to create your account.' : 'Pick one to sign in.'}
+      </Text>
 
-        <View style={styles.header}>
-          <View style={[styles.logo, { backgroundColor: theme.primary }]}>
-            <Text style={styles.logoText}>G</Text>
+      {ROLES.map((r) => (
+        <Card key={r.id} onPress={() => pick(r.id)} style={styles.role}>
+          <View style={styles.roleTop}>
+            <IconWell name={r.icon} accent size={46} />
+            <View style={{ flex: 1 }}>
+              <Text style={[Type.title3, { color: theme.text }]}>{r.title}</Text>
+              <Text style={[Type.caption, { color: theme.secondaryText, marginTop: 3 }]}>{r.body}</Text>
+            </View>
+            <Ionicons name="arrow-forward" size={20} color={theme.primary} />
           </View>
-
-          <Text style={[styles.brand, { color: theme.text }]}>
-            GYMSYNC
-          </Text>
-
-          <Text style={[styles.heading, { color: theme.text }]}>
-            Choose Your Role
-          </Text>
-
-          <Text style={[styles.subtitle, { color: theme.secondaryText }]}>
-            Select how you want to use GymSync.
-          </Text>
-        </View>
-
-        <View style={styles.rolesContainer}>
-          {roles.map((role) => (
-            <Pressable
-              key={role.id}
-              onPress={() => handleRoleSelect(role.id)}
-              style={({ pressed }) => [
-                styles.roleCard,
-                {
-                  backgroundColor: theme.card,
-                  borderColor: theme.border,
-                },
-                pressed && styles.pressed,
-              ]}
-            >
-              <View
-                style={[
-                  styles.iconContainer,
-                  { backgroundColor: theme.inputBackground },
-                ]}
-              >
-                <Text style={styles.roleIcon}>{role.icon}</Text>
+          <View style={styles.points}>
+            {r.points.map((p) => (
+              <View key={p} style={[styles.point, { backgroundColor: theme.elevated }]}>
+                <Ionicons name="checkmark" size={12} color={theme.primary} />
+                <Text style={[Type.micro, { color: theme.text }]}>{p}</Text>
               </View>
-
-              <View style={styles.roleContent}>
-                <Text style={[styles.roleTitle, { color: theme.text }]}>
-                  {role.title}
-                </Text>
-
-                <Text
-                  style={[
-                    styles.roleDescription,
-                    { color: theme.secondaryText },
-                  ]}
-                >
-                  {role.description}
-                </Text>
-              </View>
-
-              <Text style={[styles.arrow, { color: theme.primary }]}>
-                →
-              </Text>
-            </Pressable>
-          ))}
-        </View>
-
-        <Text style={[styles.footer, { color: theme.secondaryText }]}>
-          Your fitness journey starts here.
-        </Text>
-      </ScrollView>
-    </View>
+            ))}
+          </View>
+        </Card>
+      ))}
+    </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: {
-    flex: 1,
-  },
-  scrollContent: {
-    flexGrow: 1,
-    paddingHorizontal: 24,
-    paddingTop: 24,
-    paddingBottom: 30,
-    justifyContent: 'center',
-  },
-  backButton: {
-    alignSelf: 'flex-start',
-    paddingVertical: 10,
-    marginBottom: 18,
-  },
-  backText: {
-    fontSize: 15,
-    fontWeight: '600',
-  },
-  header: {
-    alignItems: 'center',
-    marginBottom: 30,
-  },
-  logo: {
-    width: 54,
-    height: 54,
-    borderRadius: 18,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 12,
-  },
-  logoText: {
-    color: '#FFFFFF',
-    fontSize: 28,
-    fontWeight: '800',
-  },
-  brand: {
-    fontSize: 13,
-    fontWeight: '800',
-    letterSpacing: 3,
-    marginBottom: 24,
-  },
-  heading: {
-    fontSize: 27,
-    fontWeight: '800',
-    textAlign: 'center',
-    marginBottom: 10,
-  },
-  subtitle: {
-    fontSize: 14,
-    textAlign: 'center',
-    lineHeight: 21,
-  },
-  rolesContainer: {
-    gap: 14,
-  },
-  roleCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderWidth: 1,
-    borderRadius: 18,
-    padding: 16,
-    gap: 13,
-  },
-  iconContainer: {
-    width: 48,
-    height: 48,
-    borderRadius: 14,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  roleIcon: {
-    fontSize: 25,
-  },
-  roleContent: {
-    flex: 1,
-  },
-  roleTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-    marginBottom: 5,
-  },
-  roleDescription: {
-    fontSize: 12,
-    lineHeight: 18,
-  },
-  arrow: {
-    fontSize: 23,
-    fontWeight: '600',
-  },
-  pressed: {
-    opacity: 0.75,
-  },
-  footer: {
-    textAlign: 'center',
-    fontSize: 12,
-    marginTop: 28,
+  role: { marginBottom: 12, padding: 18 },
+  roleTop: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  points: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 16 },
+  point: {
+    flexDirection: 'row', alignItems: 'center', gap: 5,
+    paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8,
   },
 });
-

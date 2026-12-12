@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { useAppTheme } from '@/context/ThemeContext';
+import { Radius } from '@/constants/theme';
+import { Button, Type } from '@/components/ui/kit';
 
 type Request = {
   title: string;
@@ -37,43 +40,46 @@ export function ConfirmHost() {
   return (
     <Modal visible transparent animationType="fade" onRequestClose={closeAll}>
       <View style={styles.backdrop}>
-        <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-          <Text style={[styles.title, { color: theme.text }]}>{req.title}</Text>
-          {req.message && (
-            <Text style={[styles.message, { color: theme.secondaryText }]}>{req.message}</Text>
-          )}
+        <Pressable style={StyleSheet.absoluteFill} onPress={closeAll} />
+        <View style={[styles.card, { backgroundColor: theme.card }]}>
+          <View
+            style={[
+              styles.icon,
+              { backgroundColor: req.destructive ? theme.dangerSurface : theme.primarySoft },
+            ]}
+          >
+            <Ionicons
+              name={req.destructive ? 'alert-circle' : 'help-circle'}
+              size={24}
+              color={req.destructive ? theme.danger : theme.primary}
+            />
+          </View>
+          <Text style={[Type.title3, { color: theme.text, textAlign: 'center' }]}>{req.title}</Text>
+          {req.message ? (
+            <Text style={[Type.body, { color: theme.secondaryText, textAlign: 'center', marginTop: 6 }]}>
+              {req.message}
+            </Text>
+          ) : null}
 
           <View style={styles.row}>
-            <Pressable
+            <Button
+              label={req.cancelText ?? 'Cancel'}
+              variant="secondary"
+              size="md"
               onPress={closeAll}
-              style={[styles.btn, { backgroundColor: theme.card, borderColor: theme.border, borderWidth: 1 }]}
-            >
-              <Text style={{ color: theme.text, fontWeight: '700' }}>
-                {req.cancelText ?? 'Cancel'}
-              </Text>
-            </Pressable>
-            <Pressable
+              style={{ flex: 1 }}
+            />
+            <Button
+              label={req.confirmText ?? 'Confirm'}
+              variant={req.destructive ? 'danger' : 'primary'}
+              size="md"
               onPress={() => {
                 const onConfirm = req.onConfirm;
                 closeAll();
                 onConfirm();
               }}
-              style={[
-                styles.btn,
-                req.destructive
-                  ? { backgroundColor: '#DC4545' }
-                  : { backgroundColor: theme.primary },
-              ]}
-            >
-              <Text
-                style={{
-                  color: req.destructive ? '#FFFFFF' : theme.background,
-                  fontWeight: '800',
-                }}
-              >
-                {req.confirmText ?? 'OK'}
-              </Text>
-            </Pressable>
+              style={{ flex: 1 }}
+            />
           </View>
         </View>
       </View>
@@ -83,15 +89,15 @@ export function ConfirmHost() {
 
 const styles = StyleSheet.create({
   backdrop: {
-    flex: 1, backgroundColor: 'rgba(0,0,0,0.6)',
-    justifyContent: 'center', padding: 22,
+    flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'center', padding: 24,
   },
-  card: { borderRadius: 18, borderWidth: 1, padding: 22, gap: 8 },
-  title: { fontSize: 17, fontWeight: '800' },
-  message: { fontSize: 13, lineHeight: 19, marginTop: 4 },
-  row: { flexDirection: 'row', gap: 10, marginTop: 16 },
-  btn: {
-    flex: 1, alignItems: 'center', justifyContent: 'center',
-    paddingVertical: 12, borderRadius: 11,
+  card: {
+    borderRadius: Radius.lg, padding: 22, alignItems: 'stretch',
+    maxWidth: 380, width: '100%', alignSelf: 'center',
   },
+  icon: {
+    width: 48, height: 48, borderRadius: Radius.pill,
+    alignItems: 'center', justifyContent: 'center', alignSelf: 'center', marginBottom: 14,
+  },
+  row: { flexDirection: 'row', gap: 10, marginTop: 20 },
 });

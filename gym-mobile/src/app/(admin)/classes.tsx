@@ -1,309 +1,273 @@
-import { useCallback, useEffect, useState } from 'react';
-import {
-  View,
-  Text,
-  StyleSheet,
-  Pressable,
-  ScrollView,
-  Modal,
-  TextInput,
-  Alert,
-  ActivityIndicator,
-} from 'react-native';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useAppTheme } from '@/context/ThemeContext';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { Api, ApiError, GymClass } from '@/lib/api';
+import { Radius } from '@/constants/theme';
+import { Api, ApiError, GymClass, Profile } from '@/lib/api';
+import MonthCalendar from '@/components/MonthCalendar';
+import TimeField, { formatTimeLabel } from '@/components/TimeField';
+import { showConfirm } from '@/components/ConfirmDialog';
+import {
+  Banner,
+  Button,
+  Card,
+  ChoiceChips,
+  EmptyState,
+  FieldLabel,
+  IconButton,
+  Loading,
+  PageHeader,
+  Screen,
+  Segmented,
+  Sheet,
+  TextField,
+  Type,
+} from '@/components/ui/kit';
 
-const fmt = (iso: string) =>
-  new Date(iso).toLocaleString(undefined, {
-    day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit',
-  });
+const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
 
 const toIso = (date: string, time: string) => {
   const [y, m, d] = date.split('-').map(Number);
   const [hh, mm] = time.split(':').map(Number);
-  if (!y || !m || !d || hh == null || mm == null) return null;
   const dt = new Date(y, m - 1, d, hh, mm);
-  if (isNaN(dt.getTime())) return null;
-  return dt.toISOString();
+  return isNaN(dt.getTime()) ? null : dt.toISOString();
 };
+
+const hhmm = (iso: string) => new Date(iso).toTimeString().slice(0, 5);
 
 export default function ClassesScreen() {
   const { theme } = useAppTheme();
   const [items, setItems] = useState<GymClass[]>([]);
+  const [people, setPeople] = useState<Profile[]>([]);
   const [loading, setLoading] = useState(true);
-  const [modalOpen, setModalOpen] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [tab, setTab] = useState<'upcoming' | 'past'>('upcoming');
+  const [error, setError] = useState<string | null>(null);
 
+  const [open, setOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [name, setName] = useState('');
   const [date, setDate] = useState('');
   const [startTime, setStartTime] = useState('');
   const [endTime, setEndTime] = useState('');
   const [capacity, setCapacity] = useState('20');
+  const [trainerId, setTrainerId] = useState<string>('none');
+  const [errors, setErrors] = useState<Record<string, string>>({});
 
-  const load = useCallback(() => {
-    setLoading(true);
-    Api.listClasses()
-      .then((rows) => setItems(rows ?? []))
-      .catch(() => setItems([]))
-      .finally(() => setLoading(false));
+  const now0 = new Date();
+  const [calYear, setCalYear] = useState(now0.getFullYear());
+  const [calMonth, setCalMonth] = useState(now0.getMonth() + 1);
+
+  const load = useCallback(async () => {
+    const [rows, me, members] = await Promise.all([
+      Api.listClasses().catch(() => [] as GymClass[]),
+      Api.me().catch(() => null),
+      Api.listMembers().catch(() => [] as Profile[]),
+    ]);
+    setItems(rows ?? []);
+    // A trainer is the owner or any member they designate for the session.
+    setPeople(me ? [me, ...(members ?? [])] : members ?? []);
+    setLoading(false);
+    setRefreshing(false);
   }, []);
 
   useEffect(() => { load(); }, [load]);
 
+  const { upcoming, past } = useMemo(() => {
+    const now = Date.now();
+    const up = items.filter((c) => new Date(c.end_time).getTime() >= now)
+      .sort((a, b) => a.start_time.localeCompare(b.start_time));
+    const pa = items.filter((c) => new Date(c.end_time).getTime() < now)
+      .sort((a, b) => b.start_time.localeCompare(a.start_time));
+    return { upcoming: up, past: pa };
+  }, [items]);
+
+  const clearErr = (k: string) => setErrors((p) => (p[k] ? { ...p, [k]: '' } : p));
+
+  const resetForm = () => {
+    setName(''); setDate(''); setStartTime(''); setEndTime('');
+    setCapacity('20'); setTrainerId('none'); setErrors({});
+  };
+
   const addClass = async () => {
-    if (!name.trim() || !date || !startTime || !endTime) {
-      return Alert.alert('Missing details', 'Enter name, date, start and end time.');
-    }
-    const startIso = toIso(date, startTime);
-    const endIso = toIso(date, endTime);
-    if (!startIso || !endIso) {
-      return Alert.alert('Invalid date/time', 'Use YYYY-MM-DD and HH:MM (24h).');
-    }
+    const next: Record<string, string> = {};
+    if (name.trim().length < 2) next.name = 'Enter a class name.';
+    if (!date) next.date = 'Pick a date.';
+    if (!startTime) next.startTime = 'Pick a start time.';
+    if (!endTime) next.endTime = 'Pick an end time.';
     const cap = Number(capacity);
-    if (!Number.isInteger(cap) || cap < 1) {
-      return Alert.alert('Invalid capacity', 'Enter a whole number ≥ 1.');
-    }
+    if (!Number.isInteger(cap) || cap < 1) next.capacity = 'Enter a whole number of 1 or more.';
+    const startIso = date && startTime ? toIso(date, startTime) : null;
+    const endIso = date && endTime ? toIso(date, endTime) : null;
+    if (startIso && endIso && new Date(endIso) <= new Date(startIso)) next.endTime = 'Must be after the start time.';
+    setErrors(next);
+    if (Object.keys(next).length) return;
+
     setSaving(true);
     try {
       const created = await Api.createClass({
         name: name.trim(),
-        start_time: startIso,
-        end_time: endIso,
+        start_time: startIso!,
+        end_time: endIso!,
         capacity: cap,
+        trainer_id: trainerId === 'none' ? undefined : trainerId,
       });
-      setItems((prev) => [created, ...prev]);
-      setName(''); setDate(''); setStartTime(''); setEndTime(''); setCapacity('20');
-      setModalOpen(false);
+      const trainer = people.find((p) => p.id === created.trainer_id);
+      setItems((prev) => [...prev, { ...created, trainer_name: trainer?.full_name || trainer?.email || null }]);
+      resetForm();
+      setOpen(false);
     } catch (e) {
-      const msg = e instanceof ApiError ? e.message : (e as Error).message;
-      Alert.alert('Could not add class', msg || 'Please try again.');
+      setErrors({ form: e instanceof ApiError ? e.message : (e as Error).message });
     } finally {
       setSaving(false);
     }
   };
 
   const remove = (c: GymClass) => {
-    Alert.alert('Remove class?', c.name, [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete', style: 'destructive',
-        onPress: async () => {
-          try {
-            await Api.deleteClass(c.id);
-            setItems((prev) => prev.filter((x) => x.id !== c.id));
-          } catch (e) {
-            const msg = e instanceof ApiError ? e.message : (e as Error).message;
-            Alert.alert('Could not delete', msg || 'Please try again.');
-          }
-        },
+    showConfirm({
+      title: 'Delete this class?',
+      message: `${c.name} will be removed from the schedule.`,
+      confirmText: 'Delete',
+      destructive: true,
+      onConfirm: async () => {
+        try {
+          await Api.deleteClass(c.id);
+          setItems((prev) => prev.filter((x) => x.id !== c.id));
+        } catch (e) {
+          setError(e instanceof ApiError ? e.message : (e as Error).message);
+        }
       },
-    ]);
+    });
   };
 
+  const list = tab === 'upcoming' ? upcoming : past;
+
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: theme.background }]}>
-      <ScrollView showsVerticalScrollIndicator={false}>
-        <View style={styles.header}>
-          <View>
-            <Text style={[styles.title, { color: theme.text }]}>Classes</Text>
-            <Text style={[styles.subtitle, { color: theme.secondaryText }]}>Manage your gym classes</Text>
-          </View>
-          <Pressable
-            style={[styles.addButton, { backgroundColor: theme.primary }]}
-            onPress={() => setModalOpen(true)}
-          >
-            <Ionicons name="add" size={22} color="#FFFFFF" />
-            <Text style={styles.addButtonText}>Add</Text>
-          </Pressable>
-        </View>
+    <Screen refreshing={refreshing} onRefresh={() => { setRefreshing(true); load(); }}>
+      <PageHeader
+        title="Classes"
+        subtitle={`${upcoming.length} upcoming`}
+        right={<IconButton icon="add" accent onPress={() => setOpen(true)} accessibilityLabel="New class" />}
+      />
 
-        <View style={styles.statsRow}>
-          <View style={[styles.statCard, { backgroundColor: theme.card }]}>
-            <Ionicons name="fitness-outline" size={22} color={theme.primary} />
-            <Text style={[styles.statNumber, { color: theme.text }]}>{items.length}</Text>
-            <Text style={[styles.statLabel, { color: theme.secondaryText }]}>Total Classes</Text>
-          </View>
+      {error ? <Banner tone="danger" icon="alert-circle" title={error} onPress={() => setError(null)} /> : null}
 
-          <View style={[styles.statCard, { backgroundColor: theme.card }]}>
-            <Ionicons name="people-outline" size={22} color={theme.primary} />
-            <Text style={[styles.statNumber, { color: theme.text }]}>
-              {items.reduce((sum, c) => sum + (c.capacity || 0), 0)}
-            </Text>
-            <Text style={[styles.statLabel, { color: theme.secondaryText }]}>Total Capacity</Text>
-          </View>
-        </View>
+      <Segmented
+        options={[
+          { key: 'upcoming', label: 'Upcoming', count: upcoming.length },
+          { key: 'past', label: 'Past', count: past.length },
+        ]}
+        value={tab}
+        onChange={setTab}
+      />
 
-        <Text style={[styles.sectionTitle, { color: theme.text }]}>All Classes</Text>
-
-        {loading && <ActivityIndicator color={theme.primary} style={{ marginTop: 30 }} />}
-
-        {!loading && items.length === 0 && (
-          <View style={{
-            padding: 24, borderRadius: 14, borderWidth: 1,
-            borderColor: theme.border, backgroundColor: theme.card, alignItems: 'center',
-          }}>
-            <Ionicons name="calendar-outline" size={36} color={theme.secondaryText} />
-            <Text style={{ color: theme.text, fontWeight: '700', fontSize: 15, marginTop: 10 }}>
-              No classes yet
-            </Text>
-            <Text style={{ color: theme.secondaryText, fontSize: 12, textAlign: 'center', marginTop: 6 }}>
-              Tap Add to schedule your first class.
-            </Text>
-          </View>
-        )}
-
-        {items.map((c) => (
-          <View
-            key={c.id}
-            style={[styles.classCard, { backgroundColor: theme.card, borderColor: theme.border }]}
-          >
-            <View style={styles.classTop}>
-              <View style={[styles.iconBox, { backgroundColor: theme.background }]}>
-                <Ionicons name="barbell-outline" size={22} color={theme.primary} />
-              </View>
-              <View style={styles.classInfo}>
-                <Text style={[styles.className, { color: theme.text }]}>{c.name}</Text>
-                <Text style={{ color: theme.secondaryText, fontSize: 12 }}>
-                  {fmt(c.start_time)} → {fmt(c.end_time)}
+      {loading ? (
+        <Loading />
+      ) : list.length === 0 ? (
+        <EmptyState
+          icon="barbell-outline"
+          title={tab === 'upcoming' ? 'Nothing scheduled' : 'No past classes'}
+          body={tab === 'upcoming' ? 'Schedule a class and it’ll show up here.' : undefined}
+          action={tab === 'upcoming' ? <Button label="New class" icon="add" onPress={() => setOpen(true)} /> : undefined}
+        />
+      ) : (
+        list.map((c) => {
+          const start = new Date(c.start_time);
+          const mins = Math.round((new Date(c.end_time).getTime() - start.getTime()) / 60000);
+          return (
+            <Card key={c.id} style={[styles.classCard, tab === 'past' && { opacity: 0.6 }]}>
+              <View style={[styles.dateBlock, { backgroundColor: tab === 'upcoming' ? theme.primarySoft : theme.elevated }]}>
+                <Text style={[Type.title2, { color: tab === 'upcoming' ? theme.primary : theme.text }]}>
+                  {start.getDate()}
+                </Text>
+                <Text style={[Type.micro, { color: tab === 'upcoming' ? theme.primary : theme.secondaryText }]}>
+                  {MONTHS[start.getMonth()]}
                 </Text>
               </View>
-              <Pressable onPress={() => remove(c)} hitSlop={10}>
-                <Ionicons name="trash-outline" size={20} color="#DC4545" />
-              </Pressable>
-            </View>
-
-            <View style={styles.divider} />
-
-            <View style={styles.classBottom}>
-              <View style={styles.detail}>
-                <Ionicons name="people-outline" size={16} color={theme.secondaryText} />
-                <Text style={[styles.detailText, { color: theme.secondaryText }]}>
-                  Capacity: {c.capacity}
-                </Text>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={[Type.headline, { color: theme.text }]} numberOfLines={1}>{c.name}</Text>
+                <View style={styles.meta}>
+                  <Ionicons name="time-outline" size={13} color={theme.secondaryText} />
+                  <Text style={[Type.caption, { color: theme.secondaryText }]}>
+                    {formatTimeLabel(hhmm(c.start_time))} – {formatTimeLabel(hhmm(c.end_time))} · {mins} min
+                  </Text>
+                </View>
+                <View style={styles.meta}>
+                  <Ionicons name="person-outline" size={13} color={theme.secondaryText} />
+                  <Text style={[Type.caption, { color: theme.secondaryText }]} numberOfLines={1}>
+                    {c.trainer_name ?? 'No trainer'} · {c.capacity} spots
+                  </Text>
+                </View>
               </View>
-            </View>
+              <IconButton icon="trash-outline" onPress={() => remove(c)} accessibilityLabel={`Delete ${c.name}`} />
+            </Card>
+          );
+        })
+      )}
+
+      <Sheet
+        visible={open}
+        onClose={() => setOpen(false)}
+        title="New class"
+        footer={<Button label="Schedule class" icon="checkmark" onPress={addClass} loading={saving} />}
+      >
+        <TextField label="Class name" icon="barbell-outline" value={name}
+          onChangeText={(t) => { setName(t); clearErr('name'); }} placeholder="e.g. Morning HIIT"
+          error={errors.name} />
+
+        <FieldLabel>Date</FieldLabel>
+        <View style={[styles.calWrap, { backgroundColor: theme.elevated, borderColor: errors.date ? theme.danger : 'transparent' }]}>
+          <MonthCalendar
+            bare
+            showLegend={false}
+            year={calYear}
+            month={calMonth}
+            marks={[]}
+            selected={date || null}
+            onSelect={(iso) => { setDate(iso); clearErr('date'); }}
+            onPrev={() => { const d = new Date(calYear, calMonth - 2, 1); setCalYear(d.getFullYear()); setCalMonth(d.getMonth() + 1); }}
+            onNext={() => { const d = new Date(calYear, calMonth, 1); setCalYear(d.getFullYear()); setCalMonth(d.getMonth() + 1); }}
+          />
+        </View>
+        {errors.date ? <Text style={[Type.caption, { color: theme.danger, marginTop: -8, marginBottom: 12 }]}>{errors.date}</Text> : null}
+
+        <View style={{ flexDirection: 'row', gap: 10 }}>
+          <View style={{ flex: 1 }}>
+            <TimeField label="Starts" value={startTime} error={errors.startTime}
+              onChange={(v) => { setStartTime(v); clearErr('startTime'); }} />
           </View>
-        ))}
-      </ScrollView>
-
-      <Modal visible={modalOpen} transparent animationType="fade" onRequestClose={() => setModalOpen(false)}>
-        <View style={styles.modalBackdrop}>
-          <View style={[styles.modalCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-            <Text style={[styles.modalTitle, { color: theme.text }]}>New Class</Text>
-
-            <Text style={[styles.label, { color: theme.text }]}>Class name</Text>
-            <TextInput
-              value={name} onChangeText={setName}
-              placeholder="e.g. Morning Yoga"
-              placeholderTextColor={theme.secondaryText}
-              style={[styles.input, { color: theme.text, borderColor: theme.border, backgroundColor: theme.inputBackground }]}
-            />
-
-            <Text style={[styles.label, { color: theme.text }]}>Date (YYYY-MM-DD)</Text>
-            <TextInput
-              value={date} onChangeText={setDate}
-              placeholder="2026-11-20"
-              placeholderTextColor={theme.secondaryText}
-              style={[styles.input, { color: theme.text, borderColor: theme.border, backgroundColor: theme.inputBackground }]}
-            />
-
-            <View style={{ flexDirection: 'row', gap: 10 }}>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.label, { color: theme.text }]}>Start (HH:MM)</Text>
-                <TextInput
-                  value={startTime} onChangeText={setStartTime}
-                  placeholder="07:00"
-                  placeholderTextColor={theme.secondaryText}
-                  style={[styles.input, { color: theme.text, borderColor: theme.border, backgroundColor: theme.inputBackground }]}
-                />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.label, { color: theme.text }]}>End (HH:MM)</Text>
-                <TextInput
-                  value={endTime} onChangeText={setEndTime}
-                  placeholder="08:00"
-                  placeholderTextColor={theme.secondaryText}
-                  style={[styles.input, { color: theme.text, borderColor: theme.border, backgroundColor: theme.inputBackground }]}
-                />
-              </View>
-            </View>
-
-            <Text style={[styles.label, { color: theme.text }]}>Capacity</Text>
-            <TextInput
-              value={capacity} onChangeText={setCapacity}
-              keyboardType="numeric"
-              placeholder="20"
-              placeholderTextColor={theme.secondaryText}
-              style={[styles.input, { color: theme.text, borderColor: theme.border, backgroundColor: theme.inputBackground }]}
-            />
-
-            <View style={{ flexDirection: 'row', gap: 10, marginTop: 18 }}>
-              <Pressable
-                onPress={() => setModalOpen(false)}
-                style={[styles.btn, { backgroundColor: theme.card, borderColor: theme.border, borderWidth: 1 }]}
-              >
-                <Text style={{ color: theme.text, fontWeight: '700' }}>Cancel</Text>
-              </Pressable>
-              <Pressable
-                onPress={addClass}
-                disabled={saving}
-                style={[styles.btn, { backgroundColor: theme.primary, opacity: saving ? 0.6 : 1 }]}
-              >
-                <Text style={{ color: theme.background, fontWeight: '800' }}>
-                  {saving ? 'Saving…' : 'Create Class'}
-                </Text>
-              </Pressable>
-            </View>
+          <View style={{ flex: 1 }}>
+            <TimeField label="Ends" value={endTime} error={errors.endTime}
+              onChange={(v) => { setEndTime(v); clearErr('endTime'); }} />
           </View>
         </View>
-      </Modal>
-    </SafeAreaView>
+
+        <FieldLabel>Trainer</FieldLabel>
+        <ChoiceChips
+          options={[
+            { key: 'none', label: 'Unassigned' },
+            ...people.map((p) => ({
+              key: p.id,
+              label: `${p.full_name || p.email || 'Member'}${p.role === 'admin' ? ' (you)' : ''}`,
+            })),
+          ]}
+          value={trainerId}
+          onChange={setTrainerId}
+        />
+
+        <TextField label="Capacity" icon="people-outline" value={capacity} keyboardType="number-pad"
+          onChangeText={(t) => { setCapacity(t.replace(/\D/g, '')); clearErr('capacity'); }}
+          placeholder="20" error={errors.capacity} />
+
+        {errors.form ? <Banner tone="danger" icon="alert-circle" title={errors.form} /> : null}
+      </Sheet>
+    </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, paddingHorizontal: 20 },
-  header: {
-    flexDirection: 'row', justifyContent: 'space-between',
-    alignItems: 'center', marginTop: 15, marginBottom: 25,
-  },
-  title: { fontSize: 26, fontWeight: 'bold' },
-  subtitle: { fontSize: 13, marginTop: 5 },
-  addButton: {
-    flexDirection: 'row', alignItems: 'center',
-    paddingHorizontal: 15, paddingVertical: 10, borderRadius: 10,
-  },
-  addButtonText: { color: '#FFFFFF', fontWeight: '600', marginLeft: 5 },
-  statsRow: { flexDirection: 'row', gap: 12, marginBottom: 20 },
-  statCard: { flex: 1, padding: 14, borderRadius: 13 },
-  statNumber: { fontSize: 20, fontWeight: 'bold', marginTop: 8 },
-  statLabel: { fontSize: 11, marginTop: 3 },
-  sectionTitle: { fontSize: 18, fontWeight: 'bold', marginBottom: 14 },
-  classCard: { padding: 14, borderRadius: 13, borderWidth: 1, marginBottom: 12 },
-  classTop: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  iconBox: {
-    width: 42, height: 42, borderRadius: 11,
-    alignItems: 'center', justifyContent: 'center',
-  },
-  classInfo: { flex: 1 },
-  className: { fontSize: 15, fontWeight: 'bold', marginBottom: 2 },
-  divider: { height: 1, backgroundColor: '#88888830', marginVertical: 12 },
-  classBottom: { flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 },
-  detail: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  detailText: { fontSize: 11 },
-  modalBackdrop: {
-    flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'center', padding: 22,
-  },
-  modalCard: { borderRadius: 18, borderWidth: 1, padding: 22 },
-  modalTitle: { fontSize: 18, fontWeight: '800', marginBottom: 10 },
-  label: { fontSize: 12, fontWeight: '700', marginTop: 12, marginBottom: 6 },
-  input: {
-    height: 44, borderRadius: 10, borderWidth: 1, paddingHorizontal: 12, fontSize: 14,
-  },
-  btn: {
-    flex: 1, alignItems: 'center', justifyContent: 'center',
-    paddingVertical: 12, borderRadius: 11,
-  },
+  classCard: { flexDirection: 'row', alignItems: 'center', gap: 14, marginBottom: 10 },
+  dateBlock: { width: 54, height: 58, borderRadius: Radius.md, alignItems: 'center', justifyContent: 'center' },
+  meta: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 4 },
+  calWrap: { borderRadius: Radius.lg, padding: 10, borderWidth: 1.5, marginBottom: 14 },
 });

@@ -1,31 +1,34 @@
-
 import { useState } from 'react';
-import {
-  View,
-  Text,
-  TextInput,
-  Pressable,
-  StyleSheet,
-  ScrollView,
-  Alert,
-  Modal,
-} from 'react-native';
-import { useAppTheme } from '@/context/ThemeContext';
+import { View, Text, Pressable, StyleSheet } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
-import { Colors } from '@/constants/theme';
+import { useAppTheme } from '@/context/ThemeContext';
 import { supabase } from '@/lib/supabase';
+import {
+  Banner,
+  Button,
+  ChoiceChips,
+  Chip,
+  FieldLabel,
+  IconWell,
+  Screen,
+  Sheet,
+  TextField,
+  TopBar,
+  Type,
+} from '@/components/ui/kit';
 
 type GenderValue = 'male' | 'female' | 'other' | 'prefer_not_to_say';
-const GENDERS: { label: string; value: GenderValue }[] = [
-  { label: 'Male', value: 'male' },
-  { label: 'Female', value: 'female' },
-  { label: 'Other', value: 'other' },
-  { label: 'Prefer not to say', value: 'prefer_not_to_say' },
+const GENDERS: { key: GenderValue; label: string }[] = [
+  { key: 'male', label: 'Male' },
+  { key: 'female', label: 'Female' },
+  { key: 'other', label: 'Other' },
+  { key: 'prefer_not_to_say', label: 'Prefer not to say' },
 ];
 
 export default function RegisterScreen() {
   const { theme } = useAppTheme();
-const styles = createStyles(theme);
+  const { role } = useLocalSearchParams<{ role?: string }>();
+  const isOwner = role === 'owner';
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -34,454 +37,173 @@ const styles = createStyles(theme);
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [feedback, setFeedback] = useState<{ kind: 'error' | 'success'; msg: string } | null>(null);
-  const [showSuccess, setShowSuccess] = useState<null | { email: string; hasSession: boolean }>(null);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [success, setSuccess] = useState<null | { email: string; hasSession: boolean }>(null);
 
-  const { role } = useLocalSearchParams<{ role?: string }>();
+  const clear = (k: string) => setErrors((e) => (e[k] ? { ...e, [k]: '' } : e));
 
+  const handleRegister = async () => {
+    const next: Record<string, string> = {};
+    if (name.trim().length < 2) next.name = 'Enter your full name.';
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) next.email = 'Enter a valid email address.';
+    if (!/^\d{10}$/.test(phone.trim())) next.phone = 'Enter a 10-digit mobile number.';
+    if (password.length < 8) next.password = 'Use at least 8 characters.';
+    if (confirmPassword !== password) next.confirm = 'Passwords don’t match.';
+    if (!gender) next.gender = 'Choose an option.';
+    setErrors(next);
+    if (Object.keys(next).length) return;
 
-const notify = (title: string, msg: string, kind: 'error' | 'success' = 'error') => {
-  setFeedback({ kind, msg: `${title}: ${msg}` });
-  // Alert.alert also fires on native; on web it falls back to window.alert.
-  Alert.alert(title, msg);
-};
-
-const handleRegister = async () => {
-  setFeedback(null);
-  if (
-    !name.trim() ||
-    !email.trim() ||
-    !phone.trim() ||
-    !password ||
-    !confirmPassword
-  ) {
-    notify('Missing details', 'Please fill in all fields.');
-    return;
-  }
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
-    notify('Invalid email', 'Please enter a valid email address.');
-    return;
-  }
-  if (!/^\d{10}$/.test(phone.trim())) {
-    notify('Invalid phone', 'Enter a 10-digit phone number.');
-    return;
-  }
-  if (password.length < 8) {
-    notify('Weak password', 'Password must contain at least 8 characters.');
-    return;
-  }
-  if (password !== confirmPassword) {
-    notify('Password mismatch', 'Both passwords must match.');
-    return;
-  }
-  if (!gender) {
-    notify('Gender required', 'Please select a gender option.');
-    return;
-  }
-
-  setSubmitting(true);
-  try {
-    const { data, error } = await supabase.auth.signUp({
-      email: email.trim(),
-      password,
-      options: {
-        data: {
-          full_name: name.trim(),
-          phone: phone.trim(),
-          gender,
-          requested_role: role ?? 'member',
+    setSubmitting(true);
+    try {
+      const { data, error } = await supabase.auth.signUp({
+        email: email.trim(),
+        password,
+        options: {
+          data: {
+            full_name: name.trim(),
+            phone: phone.trim(),
+            gender,
+            requested_role: role ?? 'member',
+          },
         },
-      },
-    });
-    if (error) {
-      const m = error.message || '';
-      const friendly = /rate limit|over_email_send/i.test(m)
-        ? 'Too many signup attempts right now. Please wait a few minutes and try again.'
-        : m;
-      notify('Sign-up failed', friendly);
-      return;
+      });
+      if (error) {
+        const m = error.message || '';
+        setErrors({
+          form: /rate limit|over_email_send/i.test(m)
+            ? 'Too many sign-up attempts right now. Wait a few minutes and try again.'
+            : /already registered|already exists/i.test(m)
+            ? 'An account with this email already exists. Try signing in instead.'
+            : m,
+        });
+        return;
+      }
+      setSuccess({ email: email.trim(), hasSession: !!data.session });
+    } catch (e) {
+      setErrors({ form: (e as Error).message ?? 'Please try again.' });
+    } finally {
+      setSubmitting(false);
     }
+  };
 
-    setShowSuccess({ email: email.trim(), hasSession: !!data.session });
-  } catch (e) {
-    notify('Unexpected error', (e as Error).message ?? 'Please try again.');
-  } finally {
-    setSubmitting(false);
-  }
-};
-
-const onSuccessDismiss = () => {
-  const r = role ?? 'member';
-  setShowSuccess(null);
-  router.replace({ pathname: '/(auth)/login', params: { role: r } });
-};
-
-
+  const goToLogin = () => {
+    setSuccess(null);
+    router.replace({ pathname: '/(auth)/login', params: { role: role ?? 'member' } });
+  };
 
   return (
-    <ScrollView
-      style={{ backgroundColor: theme.background }}
-      contentContainerStyle={styles.container}
-      keyboardShouldPersistTaps="handled"
-    >
-      <Pressable onPress={() => router.back()} style={styles.backButton}>
-        <Text style={styles.backText}>← Back</Text>
-      </Pressable>
+    <Screen narrow edges={['top', 'bottom']}>
+      <TopBar backTo="/choose-role" />
 
-      <View style={styles.brand}>
-        <View style={styles.logo}>
-          <Text style={styles.logoText}>✳</Text>
-        </View>
-        <Text style={styles.brandName}>GYMSYNC</Text>
-      </View>
-
-      <Text style={styles.eyebrow}>START YOUR JOURNEY</Text>
-      <Text style={styles.heading}>Create account</Text>
-      <Text style={styles.subtitle}>
-        A healthier lifestyle begins with one step.
+      <Chip
+        accent
+        icon={isOwner ? 'business-outline' : 'person-outline'}
+        label={isOwner ? 'GYM OWNER' : 'GYM MEMBER'}
+      />
+      <Text style={[Type.title1, { color: theme.text, marginTop: 14 }]}>Create your account</Text>
+      <Text style={[Type.body, { color: theme.secondaryText, marginTop: 6, marginBottom: 24 }]}>
+        {isOwner
+          ? 'You’ll set up your gym right after you sign in.'
+          : 'You’ll join your gym with its code right after you sign in.'}
       </Text>
 
-      <View style={styles.form}>
-        <Text style={styles.label}>Full name</Text>
-        <TextInput
-          style={styles.input}
-          placeholder="Enter your full name"
-          placeholderTextColor={theme.secondaryText}
-          value={name}
-          onChangeText={setName}
-          autoCapitalize="words"
-        />
+      <TextField
+        label="Full name"
+        icon="person-outline"
+        value={name}
+        onChangeText={(t) => { setName(t); clear('name'); }}
+        placeholder="e.g. Priya Sharma"
+        autoCapitalize="words"
+        autoComplete="name"
+        error={errors.name}
+      />
+      <TextField
+        label="Email"
+        icon="mail-outline"
+        value={email}
+        onChangeText={(t) => { setEmail(t); clear('email'); }}
+        placeholder="you@example.com"
+        keyboardType="email-address"
+        autoCapitalize="none"
+        autoCorrect={false}
+        autoComplete="email"
+        error={errors.email}
+      />
+      <TextField
+        label="Mobile number"
+        icon="call-outline"
+        value={phone}
+        onChangeText={(t) => { setPhone(t.replace(/\D/g, '')); clear('phone'); }}
+        placeholder="10-digit number"
+        keyboardType="phone-pad"
+        maxLength={10}
+        error={errors.phone}
+      />
+      <TextField
+        label="Password"
+        icon="lock-closed-outline"
+        value={password}
+        onChangeText={(t) => { setPassword(t); clear('password'); }}
+        placeholder="At least 8 characters"
+        secureTextEntry
+        autoComplete="new-password"
+        error={errors.password}
+      />
+      <TextField
+        label="Confirm password"
+        icon="lock-closed-outline"
+        value={confirmPassword}
+        onChangeText={(t) => { setConfirmPassword(t); clear('confirm'); }}
+        placeholder="Type it again"
+        secureTextEntry
+        autoComplete="new-password"
+        error={errors.confirm}
+      />
 
-        <Text style={styles.label}>Email address</Text>
-        <TextInput
-          style={styles.input}
-          placeholder="you@example.com"
-          placeholderTextColor={theme.secondaryText}
-          value={email}
-          onChangeText={setEmail}
-          keyboardType="email-address"
-          autoCapitalize="none"
-          autoCorrect={false}
-        />
+      <FieldLabel>Gender</FieldLabel>
+      <ChoiceChips options={GENDERS} value={gender} onChange={(g) => { setGender(g); clear('gender'); }} />
+      {errors.gender ? (
+        <Text style={[Type.caption, { color: theme.danger, marginTop: -6, marginBottom: 14 }]}>{errors.gender}</Text>
+      ) : null}
 
-        <Text style={styles.label}>Phone number</Text>
-        <TextInput
-          style={styles.input}
-          placeholder="10-digit mobile number"
-          placeholderTextColor={theme.secondaryText}
-          value={phone}
-          onChangeText={setPhone}
-          keyboardType="phone-pad"
-          maxLength={10}
-        />
+      {errors.form ? <Banner tone="danger" icon="alert-circle" title={errors.form} /> : null}
 
-        <Text style={styles.label}>Password</Text>
-        <TextInput
-          style={styles.input}
-          placeholder="Minimum 8 characters"
-          placeholderTextColor={theme.secondaryText}
-          value={password}
-          onChangeText={setPassword}
-          secureTextEntry
-        />
+      <Button label="Create account" icon="arrow-forward" onPress={handleRegister} loading={submitting} />
 
-        <Text style={styles.label}>Confirm password</Text>
-        <TextInput
-          style={styles.input}
-          placeholder="Re-enter your password"
-          placeholderTextColor={theme.secondaryText}
-          value={confirmPassword}
-          onChangeText={setConfirmPassword}
-          secureTextEntry
-        />
-
-        <Text style={styles.label}>Gender</Text>
-        <View style={styles.genderRow}>
-          {GENDERS.map((g) => {
-            const active = gender === g.value;
-            return (
-              <Pressable
-                key={g.value}
-                onPress={() => setGender(g.value)}
-                style={[
-                  styles.genderChip,
-                  { borderColor: active ? theme.primary : theme.border, backgroundColor: active ? theme.primary : theme.card },
-                ]}
-              >
-                <Text style={{ color: active ? theme.background : theme.text, fontSize: 13, fontWeight: '600' }}>
-                  {g.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-
-        {feedback && (
-          <View style={[styles.feedback, feedback.kind === 'error' ? styles.feedbackError : styles.feedbackSuccess]}>
-            <Text style={styles.feedbackText}>{feedback.msg}</Text>
-          </View>
-        )}
-
-        <Pressable
-          style={({ pressed }) => [styles.submitButton, pressed && { opacity: 0.85 }, submitting && { opacity: 0.6 }]}
-          onPress={handleRegister}
-          disabled={submitting}
-        >
-          <Text style={styles.submitText}>{submitting ? 'Creating...' : 'Create Account'}</Text>
-          {!submitting && <Text style={styles.arrow}>→</Text>}
+      <View style={styles.footer}>
+        <Text style={[Type.callout, { color: theme.secondaryText }]}>Already have an account? </Text>
+        <Pressable onPress={() => router.push({ pathname: '/(auth)/login', params: { role: role ?? 'member' } })} hitSlop={8}>
+          <Text style={[Type.callout, { color: theme.primary }]}>Sign in</Text>
         </Pressable>
       </View>
 
-    
-          <Pressable
-            style={styles.loginRow}
-            onPress={() =>
-              router.push({
-                pathname: '/(auth)/login',
-                params: {
-                  role: role ?? 'member',
-                },
-              })
-            }
-          >
-
-        <Text style={styles.loginText}>
-          Already have an account?{' '}
-          <Text style={styles.loginHighlight}>Log in</Text>
-        </Text>
-      </Pressable>
-
-      <Text style={styles.footer}>
-        YOUR FITNESS JOURNEY STARTS HERE
-      </Text>
-
-      <Modal
-        visible={!!showSuccess}
-        transparent
-        animationType="fade"
-        onRequestClose={onSuccessDismiss}
+      <Sheet
+        visible={!!success}
+        onClose={goToLogin}
+        title={success?.hasSession ? 'Account created' : 'Check your email'}
+        footer={<Button label="Go to sign in" onPress={goToLogin} />}
       >
-        <View style={styles.modalBackdrop}>
-          <View style={[styles.modalCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-            <Text style={styles.modalEmoji}>📧</Text>
-            <Text style={[styles.modalTitle, { color: theme.text }]}>
-              {showSuccess?.hasSession ? 'Account created!' : 'Check your email'}
-            </Text>
-            <Text style={[styles.modalBody, { color: theme.secondaryText }]}>
-              {showSuccess?.hasSession
-                ? 'You can now sign in with your credentials.'
-                : `We sent a confirmation link to:\n\n${showSuccess?.email}\n\nClick it, then return and sign in.`}
-            </Text>
-            <Pressable
-              style={[styles.modalButton, { backgroundColor: theme.primary }]}
-              onPress={onSuccessDismiss}
-            >
-              <Text style={[styles.modalButtonText, { color: theme.background }]}>
-                Go to login
+        <View style={{ alignItems: 'center', paddingVertical: 8 }}>
+          <IconWell name={success?.hasSession ? 'checkmark-circle' : 'mail-unread-outline'} accent size={64} />
+          <Text style={[Type.body, { color: theme.secondaryText, textAlign: 'center', marginTop: 16 }]}>
+            {success?.hasSession
+              ? 'You can now sign in with your email and password.'
+              : 'We sent a confirmation link to'}
+          </Text>
+          {!success?.hasSession && (
+            <>
+              <Text style={[Type.headline, { color: theme.text, marginTop: 4 }]}>{success?.email}</Text>
+              <Text style={[Type.caption, { color: theme.secondaryText, textAlign: 'center', marginTop: 10 }]}>
+                Open it to confirm your account, then come back and sign in. Check spam if it doesn’t arrive in a minute.
               </Text>
-            </Pressable>
-          </View>
+            </>
+          )}
         </View>
-      </Modal>
-    </ScrollView>
+      </Sheet>
+    </Screen>
   );
 }
 
-function createStyles(theme: (typeof Colors)['light']) {
-  return StyleSheet.create({
-    container: {
-      flexGrow: 1,
-      paddingHorizontal: 25,
-      paddingTop: 55,
-      paddingBottom: 25,
-    },
-    backButton: {
-      alignSelf: 'flex-start',
-      paddingVertical: 8,
-      marginBottom: 24,
-    },
-    backText: {
-      color: theme.secondaryText,
-      fontSize: 15,
-      fontWeight: '600',
-    },
-    brand: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 10,
-      marginBottom: 30,
-    },
-    logo: {
-      width: 38,
-      height: 38,
-      borderRadius: 12,
-      backgroundColor: theme.primary,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    logoText: {
-      color: theme.background,
-      fontSize: 25,
-      fontWeight: '900',
-    },
-    brandName: {
-      color: theme.text,
-      fontSize: 18,
-      fontWeight: '900',
-      letterSpacing: 2,
-    },
-    eyebrow: {
-      color: theme.primary,
-      fontSize: 11,
-      fontWeight: '800',
-      letterSpacing: 1.5,
-      marginBottom: 9,
-    },
-    heading: {
-      color: theme.text,
-      fontSize: 31,
-      fontWeight: '800',
-      letterSpacing: -0.7,
-    },
-    subtitle: {
-      color: theme.secondaryText,
-      fontSize: 14,
-      lineHeight: 21,
-      marginTop: 9,
-      marginBottom: 25,
-    },
-    form: {
-      width: '100%',
-    },
-    label: {
-      color: theme.text,
-      fontSize: 13,
-      fontWeight: '700',
-      marginBottom: 8,
-      marginTop: 14,
-    },
-    input: {
-      height: 52,
-      borderRadius: 12,
-      borderWidth: 1,
-      borderColor: theme.border,
-      backgroundColor: theme.card,
-      paddingHorizontal: 15,
-      fontSize: 14,
-      color: theme.text,
-    },
-    submitButton: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: theme.primary,
-      height: 55,
-      borderRadius: 13,
-      marginTop: 28,
-    },
-    submitText: {
-      color: theme.background,
-      fontSize: 15,
-      fontWeight: '800',
-    },
-    arrow: {
-      color: theme.background,
-      fontSize: 20,
-      marginLeft: 10,
-    },
-    loginRow: {
-      alignItems: 'center',
-      paddingVertical: 22,
-    },
-    loginText: {
-      color: theme.secondaryText,
-      fontSize: 13,
-    },
-    loginHighlight: {
-      color: theme.primary,
-      fontWeight: '800',
-    },
-    footer: {
-      color: theme.secondaryText,
-      fontSize: 9,
-      fontWeight: '700',
-      letterSpacing: 1.5,
-      textAlign: 'center',
-      marginTop: 8,
-    },
-    feedback: {
-      marginTop: 18,
-      padding: 12,
-      borderRadius: 10,
-      borderWidth: 1,
-    },
-    feedbackError: {
-      backgroundColor: 'rgba(220, 60, 60, 0.08)',
-      borderColor: 'rgba(220, 60, 60, 0.5)',
-    },
-    feedbackSuccess: {
-      backgroundColor: 'rgba(60, 180, 110, 0.08)',
-      borderColor: 'rgba(60, 180, 110, 0.5)',
-    },
-    feedbackText: {
-      color: theme.text,
-      fontSize: 13,
-      lineHeight: 18,
-    },
-    genderRow: {
-      flexDirection: 'row',
-      flexWrap: 'wrap',
-      gap: 8,
-      marginTop: 4,
-    },
-    genderChip: {
-      paddingHorizontal: 14,
-      paddingVertical: 10,
-      borderRadius: 10,
-      borderWidth: 1,
-    },
-    modalBackdrop: {
-      flex: 1,
-      backgroundColor: 'rgba(0,0,0,0.6)',
-      alignItems: 'center',
-      justifyContent: 'center',
-      padding: 24,
-    },
-    modalCard: {
-      width: '100%',
-      maxWidth: 420,
-      padding: 28,
-      borderRadius: 18,
-      borderWidth: 1,
-      alignItems: 'center',
-    },
-    modalEmoji: {
-      fontSize: 48,
-      marginBottom: 12,
-    },
-    modalTitle: {
-      fontSize: 20,
-      fontWeight: '800',
-      marginBottom: 12,
-      textAlign: 'center',
-    },
-    modalBody: {
-      fontSize: 14,
-      lineHeight: 21,
-      textAlign: 'center',
-      marginBottom: 22,
-    },
-    modalButton: {
-      paddingHorizontal: 26,
-      paddingVertical: 13,
-      borderRadius: 11,
-      alignSelf: 'stretch',
-      alignItems: 'center',
-    },
-    modalButtonText: {
-      fontSize: 14,
-      fontWeight: '800',
-    },
-  });
-}
-
+const styles = StyleSheet.create({
+  footer: { flexDirection: 'row', justifyContent: 'center', marginTop: 22 },
+});

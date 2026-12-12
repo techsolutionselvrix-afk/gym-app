@@ -1,21 +1,22 @@
 import { useEffect, useState } from 'react';
-import {
-  View,
-  Text,
-  TextInput,
-  Pressable,
-  StyleSheet,
-  ScrollView,
-  ActivityIndicator,
-  KeyboardAvoidingView,
-  Platform,
-} from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { Ionicons } from '@expo/vector-icons';
+import { Platform, StyleSheet, Text, TextInput, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useAppTheme } from '@/context/ThemeContext';
+import { Radius } from '@/constants/theme';
 import { Api, ApiError, Profile } from '@/lib/api';
 import { signOutWithConfirm } from '@/lib/auth';
+import {
+  Banner,
+  Button,
+  Card,
+  FieldLabel,
+  IconWell,
+  Loading,
+  Screen,
+  Segmented,
+  TextField,
+  Type,
+} from '@/components/ui/kit';
 
 type Mode = 'join' | 'create';
 
@@ -41,9 +42,7 @@ export default function OnboardingScreen() {
         if (!active) return;
         setProfile(p);
         if (p.gym_id) {
-          router.replace(
-            (p.role === 'admin' ? '/(admin)/dashboard' : '/(member)/dashboard') as any,
-          );
+          router.replace((p.role === 'admin' ? '/(admin)/dashboard' : '/(member)/dashboard') as any);
           return;
         }
         if (p.role === 'super_admin') {
@@ -52,9 +51,7 @@ export default function OnboardingScreen() {
         }
         setChecking(false);
       })
-      .catch(() => {
-        if (active) router.replace('/choose-role');
-      });
+      .catch(() => { if (active) router.replace('/choose-role'); });
     return () => { active = false; };
   }, []);
 
@@ -82,7 +79,7 @@ export default function OnboardingScreen() {
   const create = async () => {
     setError(null);
     if (gymName.trim().length < 2) {
-      setError('Enter your gym name.');
+      setError('Enter your gym’s name.');
       return;
     }
     setSubmitting(true);
@@ -101,157 +98,107 @@ export default function OnboardingScreen() {
 
   if (checking) {
     return (
-      <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.background }}>
-        <ActivityIndicator color={theme.primary} />
-      </View>
+      <Screen narrow scroll={false}>
+        <Loading />
+      </Screen>
     );
   }
 
-  const input = {
-    color: theme.text,
-    borderColor: theme.border,
-    backgroundColor: theme.inputBackground,
-  };
+  const first = profile?.full_name?.split(' ')[0];
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }} edges={['top', 'bottom']}>
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-          <View style={[styles.iconCircle, { backgroundColor: theme.card, borderColor: theme.border }]}>
-            <Ionicons name="barbell-outline" size={30} color={theme.primary} />
-          </View>
+    <Screen narrow edges={['top', 'bottom']}>
+      <View style={{ marginTop: 16 }}>
+        <IconWell name="sparkles-outline" accent size={52} />
+      </View>
+      <Text style={[Type.title1, { color: theme.text, marginTop: 20 }]}>
+        {first ? `Almost there, ${first}` : 'Almost there'}
+      </Text>
+      <Text style={[Type.body, { color: theme.secondaryText, marginTop: 6, marginBottom: 22 }]}>
+        Link your account to a gym to get started.
+      </Text>
 
-          <Text style={[styles.title, { color: theme.text }]}>One last step</Text>
-          <Text style={[styles.subtitle, { color: theme.secondaryText }]}>
-            Hi {profile?.full_name?.split(' ')[0] || 'there'} — your account isn't linked to a gym yet.
+      <Segmented
+        options={[
+          { key: 'join', label: 'Join a gym' },
+          { key: 'create', label: 'I run a gym' },
+        ]}
+        value={mode}
+        onChange={(m) => { setMode(m); setError(null); }}
+      />
+
+      {mode === 'join' ? (
+        <Card>
+          <Text style={[Type.headline, { color: theme.text }]}>Enter your gym’s code</Text>
+          <Text style={[Type.caption, { color: theme.secondaryText, marginTop: 4, marginBottom: 18 }]}>
+            It’s a 6-character code. Ask at the front desk or check the gym’s notice board.
           </Text>
+          <FieldLabel>Join code</FieldLabel>
+          <TextInput
+            value={code}
+            onChangeText={(t) => { setCode(t.toUpperCase().replace(/[^A-Z0-9]/g, '')); setError(null); }}
+            placeholder="ABC123"
+            placeholderTextColor={theme.secondaryText}
+            autoCapitalize="characters"
+            autoCorrect={false}
+            maxLength={12}
+            onSubmitEditing={join}
+            style={[
+              styles.code,
+              { color: theme.text, backgroundColor: theme.inputBackground },
+              Platform.select({ web: { outlineStyle: 'none' } as object, default: {} }),
+            ]}
+          />
+        </Card>
+      ) : (
+        <Card>
+          <Text style={[Type.headline, { color: theme.text }]}>Set up your gym</Text>
+          <Text style={[Type.caption, { color: theme.secondaryText, marginTop: 4, marginBottom: 18 }]}>
+            You’ll get a join code to share with your members.
+          </Text>
+          <TextField
+            label="Gym name"
+            icon="business-outline"
+            value={gymName}
+            onChangeText={(t) => { setGymName(t); setError(null); }}
+            placeholder="e.g. Iron House Fitness"
+            autoCapitalize="words"
+          />
+          <TextField
+            label="Address · optional"
+            icon="location-outline"
+            value={address}
+            onChangeText={setAddress}
+            placeholder="Street, city"
+          />
+          <TextField
+            label="Phone · optional"
+            icon="call-outline"
+            value={phone}
+            onChangeText={setPhone}
+            placeholder="+91…"
+            keyboardType="phone-pad"
+          />
+        </Card>
+      )}
 
-          <View style={[styles.tabs, { borderColor: theme.border }]}>
-            {(['join', 'create'] as Mode[]).map((m) => {
-              const on = mode === m;
-              return (
-                <Pressable
-                  key={m}
-                  onPress={() => { setMode(m); setError(null); }}
-                  style={[styles.tab, on && { backgroundColor: theme.primary }]}
-                >
-                  <Text style={{ color: on ? theme.background : theme.text, fontWeight: '700', fontSize: 13 }}>
-                    {m === 'join' ? 'Join a gym' : 'I own a gym'}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
+      <View style={{ height: 14 }} />
+      {error ? <Banner tone="danger" icon="alert-circle" title={error} /> : null}
 
-          {mode === 'join' ? (
-            <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-              <Text style={[styles.hint, { color: theme.secondaryText }]}>
-                Ask your gym for their 6-character join code. You'll find it on their notice board
-                or from the front desk.
-              </Text>
-              <Text style={[styles.label, { color: theme.text }]}>Join code</Text>
-              <TextInput
-                value={code}
-                onChangeText={(t) => setCode(t.toUpperCase())}
-                placeholder="ABC123"
-                placeholderTextColor={theme.secondaryText}
-                autoCapitalize="characters"
-                maxLength={12}
-                style={[styles.input, styles.codeInput, input]}
-              />
-              <Pressable
-                onPress={join}
-                disabled={submitting}
-                style={[styles.primaryBtn, { backgroundColor: theme.primary, opacity: submitting ? 0.6 : 1 }]}
-              >
-                <Text style={{ color: theme.background, fontWeight: '800' }}>
-                  {submitting ? 'Joining…' : 'Join gym'}
-                </Text>
-              </Pressable>
-            </View>
-          ) : (
-            <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-              <Text style={[styles.hint, { color: theme.secondaryText }]}>
-                Create your gym and you'll get a join code to share with your members.
-              </Text>
-
-              <Text style={[styles.label, { color: theme.text }]}>Gym name</Text>
-              <TextInput
-                value={gymName}
-                onChangeText={setGymName}
-                placeholder="e.g. Iron House Fitness"
-                placeholderTextColor={theme.secondaryText}
-                style={[styles.input, input]}
-              />
-
-              <Text style={[styles.label, { color: theme.text }]}>Address (optional)</Text>
-              <TextInput
-                value={address}
-                onChangeText={setAddress}
-                placeholder="Street, city"
-                placeholderTextColor={theme.secondaryText}
-                style={[styles.input, input]}
-              />
-
-              <Text style={[styles.label, { color: theme.text }]}>Phone (optional)</Text>
-              <TextInput
-                value={phone}
-                onChangeText={setPhone}
-                placeholder="+91…"
-                placeholderTextColor={theme.secondaryText}
-                keyboardType="phone-pad"
-                style={[styles.input, input]}
-              />
-
-              <Pressable
-                onPress={create}
-                disabled={submitting}
-                style={[styles.primaryBtn, { backgroundColor: theme.primary, opacity: submitting ? 0.6 : 1 }]}
-              >
-                <Text style={{ color: theme.background, fontWeight: '800' }}>
-                  {submitting ? 'Creating…' : 'Create gym'}
-                </Text>
-              </Pressable>
-            </View>
-          )}
-
-          {error && (
-            <View style={[styles.errorBox, { borderColor: '#DC4545' }]}>
-              <Text style={{ color: '#DC4545', fontSize: 13 }}>{error}</Text>
-            </View>
-          )}
-
-          <Pressable onPress={signOutWithConfirm} style={{ marginTop: 22, alignSelf: 'center' }}>
-            <Text style={{ color: theme.secondaryText, fontSize: 13 }}>Sign out</Text>
-          </Pressable>
-        </ScrollView>
-      </KeyboardAvoidingView>
-    </SafeAreaView>
+      <Button
+        label={mode === 'join' ? 'Join gym' : 'Create gym'}
+        icon="arrow-forward"
+        onPress={mode === 'join' ? join : create}
+        loading={submitting}
+      />
+      <Button label="Sign out" variant="ghost" onPress={signOutWithConfirm} style={{ marginTop: 8 }} />
+    </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  content: { padding: 22, paddingTop: 36, maxWidth: 520, width: '100%', alignSelf: 'center' },
-  iconCircle: {
-    width: 64, height: 64, borderRadius: 32, borderWidth: 1,
-    alignItems: 'center', justifyContent: 'center', alignSelf: 'center', marginBottom: 16,
-  },
-  title: { fontSize: 24, fontWeight: '800', textAlign: 'center' },
-  subtitle: { fontSize: 13, textAlign: 'center', marginTop: 8, lineHeight: 19 },
-  tabs: {
-    flexDirection: 'row', gap: 6, padding: 5, borderRadius: 13, borderWidth: 1, marginTop: 24,
-  },
-  tab: { flex: 1, alignItems: 'center', paddingVertical: 10, borderRadius: 9 },
-  card: { borderRadius: 16, borderWidth: 1, padding: 20, marginTop: 16 },
-  hint: { fontSize: 12, lineHeight: 18, marginBottom: 8 },
-  label: { fontSize: 12, fontWeight: '700', marginTop: 14, marginBottom: 6 },
-  input: { height: 46, borderRadius: 10, borderWidth: 1, paddingHorizontal: 12, fontSize: 14 },
-  codeInput: { fontSize: 20, fontWeight: '800', letterSpacing: 6, textAlign: 'center' },
-  primaryBtn: {
-    marginTop: 20, paddingVertical: 14, borderRadius: 12, alignItems: 'center',
-  },
-  errorBox: {
-    marginTop: 14, padding: 12, borderRadius: 10, borderWidth: 1,
-    backgroundColor: 'rgba(220,69,69,0.08)',
+  code: {
+    height: 64, borderRadius: Radius.md, textAlign: 'center',
+    fontSize: 26, fontWeight: '900', letterSpacing: 8,
   },
 });

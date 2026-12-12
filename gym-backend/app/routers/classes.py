@@ -18,7 +18,22 @@ def list_classes(
     q = sb.table("classes").select("*").order("start_time", desc=True).limit(limit)
     if user.role != "super_admin":
         q = q.eq("gym_id", user.gym_id)
-    return q.execute().data or []
+    rows = q.execute().data or []
+
+    trainer_ids = {r["trainer_id"] for r in rows if r.get("trainer_id")}
+    if trainer_ids:
+        people = (
+            sb.table("profiles")
+            .select("id, full_name, email")
+            .in_("id", list(trainer_ids))
+            .execute()
+            .data
+            or []
+        )
+        names = {p["id"]: (p.get("full_name") or p.get("email")) for p in people}
+        for r in rows:
+            r["trainer_name"] = names.get(r.get("trainer_id"))
+    return rows
 
 
 @router.post("", response_model=ClassOut, status_code=201)

@@ -1,618 +1,197 @@
-
-import React, { useEffect, useState } from 'react';
-import {
-  View,
-  Text,
-  StyleSheet,
-  ScrollView,
-  Pressable,
-  useColorScheme,
-  Alert,
-} from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { Ionicons } from '@expo/vector-icons';
-import { Colors } from '@/constants/theme';
+import { useCallback, useMemo, useState } from 'react';
+import { Linking, StyleSheet, Text, View } from 'react-native';
+import { router, useFocusEffect } from 'expo-router';
 import { useAppTheme } from '@/context/ThemeContext';
-import { router } from 'expo-router';
-import { Api, Profile } from '@/lib/api';
-import { signOutWithConfirm } from '@/lib/auth';
+import { Api, Attendance, Gym, MembershipRow, Profile } from '@/lib/api';
+import { sendPasswordReset, signOutWithConfirm } from '@/lib/auth';
+import { mapsUrl } from '@/lib/location';
 import EditProfileModal from '@/components/EditProfileModal';
+import {
+  Avatar,
+  Banner,
+  Card,
+  IconButton,
+  ListGroup,
+  ListRow,
+  PageHeader,
+  Row,
+  Screen,
+  SectionHeader,
+  StatTile,
+  Type,
+} from '@/components/ui/kit';
 
-const prettyGender = (g?: string | null) => {
-  if (!g) return '—';
-  if (g === 'prefer_not_to_say') return 'Prefer not to say';
-  return g.charAt(0).toUpperCase() + g.slice(1);
-};
+const DAY = 86400000;
+const dayKey = (d: Date) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
 
-export default function ProfileScreen() {
-  const { theme, themeMode } = useAppTheme();
-  const styles = createStyles(theme);
-
-  const [notificationsEnabled, setNotificationsEnabled] = useState(true);
+export default function MemberProfileScreen() {
+  const { theme, themeMode, toggleTheme } = useAppTheme();
   const [profile, setProfile] = useState<Profile | null>(null);
+  const [gym, setGym] = useState<Gym | null>(null);
+  const [history, setHistory] = useState<Attendance[]>([]);
+  const [memberships, setMemberships] = useState<MembershipRow[]>([]);
   const [editing, setEditing] = useState(false);
+  const [notice, setNotice] = useState<{ tone: 'accent' | 'danger'; text: string } | null>(null);
 
-  useEffect(() => {
-    let active = true;
-    Api.me()
-      .then((p) => { if (active) setProfile(p); })
-      .catch(() => {});
-    return () => { active = false; };
-  }, []);
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      (async () => {
+        const p = await Api.me().catch(() => null);
+        const [g, a, m] = await Promise.all([
+          p?.gym_id ? Api.getGym(p.gym_id).catch(() => null) : Promise.resolve(null),
+          Api.myAttendance(200).catch(() => [] as Attendance[]),
+          Api.myMemberships().catch(() => [] as MembershipRow[]),
+        ]);
+        if (!active) return;
+        setProfile(p);
+        setGym(g);
+        setHistory(a ?? []);
+        setMemberships(m ?? []);
+      })();
+      return () => { active = false; };
+    }, []),
+  );
 
-  const memberSinceYear = profile?.created_at
-    ? new Date(profile.created_at).getFullYear().toString()
-    : '—';
+  const stats = useMemo(() => {
+    const days = new Set(history.map((h) => dayKey(new Date(h.checked_in_at))));
+    let streak = 0;
+    const c = new Date();
+    c.setHours(0, 0, 0, 0);
+    if (!days.has(dayKey(c))) c.setDate(c.getDate() - 1);
+    while (days.has(dayKey(c))) { streak += 1; c.setDate(c.getDate() - 1); }
+    const now = new Date();
+    const month = new Set(
+      history
+        .map((h) => new Date(h.checked_in_at))
+        .filter((d) => d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth())
+        .map(dayKey),
+    ).size;
+    return { streak, month };
+  }, [history]);
 
-  const showComingSoon = (feature: string) => {
-    Alert.alert(feature, 'This feature will be available soon.');
+  const plan = useMemo(() => {
+    const now = Date.now();
+    const a = memberships
+      .filter((m) => m.status === 'active' && new Date(`${m.end_date}T23:59:59`).getTime() >= now)
+      .sort((x, y) => y.end_date.localeCompare(x.end_date))[0];
+    return a
+      ? { name: a.plan_name ?? 'Membership', days: Math.ceil((new Date(`${a.end_date}T23:59:59`).getTime() - now) / DAY) }
+      : null;
+  }, [memberships]);
+
+  const changePassword = async () => {
+    if (!profile?.email) return;
+    try {
+      await sendPasswordReset(profile.email);
+      setNotice({ tone: 'accent', text: `Reset link sent to ${profile.email}.` });
+    } catch (e) {
+      setNotice({ tone: 'danger', text: (e as Error).message });
+    }
   };
 
-  const settings = [
-    {
-      title: 'Personal Information',
-      subtitle: 'Manage your personal details',
-      icon: 'person-outline' as const,
-      action: () => setEditing(true),
-    },
-    {
-      title: 'Membership',
-      subtitle: 'View your plan and validity',
-      icon: 'card-outline' as const,
-      action: () => router.push('/(member)/membership' as any),
-    },
-    {
-      title: 'Workout History',
-      subtitle: 'Review your fitness activity',
-      icon: 'barbell-outline' as const,
-      action: () => router.push('/(member)/attendance' as any),
-    },
-    {
-      title: 'Notifications',
-      subtitle: notificationsEnabled ? 'Notifications enabled' : 'Notifications disabled',
-      icon: 'notifications-outline' as const,
-      action: () => setNotificationsEnabled((value) => !value),
-      showToggle: true,
-    },
-    {
-      title: 'Privacy & Security',
-      subtitle: 'Manage account security',
-      icon: 'shield-checkmark-outline' as const,
-      action: () => showComingSoon('Privacy & Security'),
-    },
-    {
-      title: 'Help & Support',
-      subtitle: 'Get help with your account',
-      icon: 'help-circle-outline' as const,
-      action: () => showComingSoon('Help & Support'),
-    },
-  ];
+  const since = profile?.created_at
+    ? new Date(profile.created_at).toLocaleDateString(undefined, { month: 'short', year: 'numeric' })
+    : '—';
 
   return (
-    <SafeAreaView
-      style={styles.safeArea}
-      edges={['top']}
-    >
-      <ScrollView
-        showsVerticalScrollIndicator={false}
-        contentContainerStyle={styles.container}
-      >
-        {/* Header */}
-        <View style={styles.header}>
-          <View>
-            <Text style={styles.eyebrow}>YOUR ACCOUNT</Text>
-            <Text style={styles.pageTitle}>My Profile</Text>
-          </View>
-
-          <Pressable
-            style={styles.headerButton}
-            onPress={() => setEditing(true)}
-            accessibilityLabel="Edit profile"
-          >
-            <Ionicons name="create-outline" size={22} color={theme.text} />
-          </Pressable>
-        </View>
-
-        {/* Profile Card */}
-        <View style={styles.profileCard}>
-          <View style={styles.avatar}>
-            <Ionicons name="person" size={43} color={theme.primary} />
-          </View>
-
-          <Text style={styles.name}>{profile?.full_name || 'Member'}</Text>
-          <Text style={styles.email}>{profile?.email || '—'}</Text>
-
-          <View style={styles.memberBadge}>
-            <Ionicons name="checkmark-circle" size={15} color={theme.primary} />
-            <Text style={styles.memberBadgeText}>Verified Member</Text>
-          </View>
-
-          <View style={styles.profileDivider} />
-
-          <View style={styles.profileDetails}>
-            <View style={styles.detailItem}>
-              <Ionicons
-                name="calendar-outline"
-                size={18}
-                color={theme.secondaryText}
-              />
-              <Text style={styles.detailLabel}>Member since</Text>
-              <Text style={styles.detailValue}>{memberSinceYear}</Text>
-            </View>
-
-            <View style={styles.verticalDivider} />
-
-            <View style={styles.detailItem}>
-              <Ionicons
-                name="person-outline"
-                size={18}
-                color={theme.secondaryText}
-              />
-              <Text style={styles.detailLabel}>Gender</Text>
-              <Text style={styles.detailValue}>{prettyGender(profile?.gender)}</Text>
-            </View>
-          </View>
-
-          {profile?.phone && (
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 14 }}>
-              <Ionicons name="call-outline" size={16} color={theme.secondaryText} />
-              <Text style={{ color: theme.secondaryText, fontSize: 13 }}>{profile.phone}</Text>
-            </View>
-          )}
-        </View>
-
-        {/* Membership Card */}
-        <View style={styles.membershipCard}>
-          <View style={styles.membershipTop}>
-            <View>
-              <Text style={styles.membershipEyebrow}>YOUR MEMBERSHIP</Text>
-              <Text style={styles.membershipTitle}>Premium Plan</Text>
-              <Text style={styles.membershipSubtitle}>
-                Your fitness journey starts here
-              </Text>
-            </View>
-
-            <View style={styles.membershipIcon}>
-              <Ionicons name="diamond-outline" size={27} color="#FFFFFF" />
-            </View>
-          </View>
-
-          <View style={styles.membershipFooter}>
-            <View>
-              <Text style={styles.membershipSmallLabel}>STATUS</Text>
-              <Text style={styles.membershipStatus}>Active</Text>
-            </View>
-
-            <Pressable
-              style={styles.viewPlanButton}
-              onPress={() => showComingSoon('Membership Details')}
-            >
-              <Text style={styles.viewPlanText}>View Plan</Text>
-              <Ionicons name="arrow-forward" size={15} color="#FFFFFF" />
-            </Pressable>
-          </View>
-        </View>
-
-        {/* Statistics */}
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Your Activity</Text>
-
-          <View style={styles.statsRow}>
-            <View style={styles.statCard}>
-              <View style={[styles.statIcon, { backgroundColor: '#E1F8E9' }]}>
-                <Ionicons name="calendar-outline" size={21} color="#239653" />
-              </View>
-              <Text style={styles.statNumber}>15</Text>
-              <Text style={styles.statLabel}>Visits this month</Text>
-            </View>
-
-            <View style={styles.statCard}>
-              <View style={[styles.statIcon, { backgroundColor: '#FFF0D8' }]}>
-                <Ionicons name="flame-outline" size={21} color="#D68A19" />
-              </View>
-              <Text style={styles.statNumber}>5 days</Text>
-              <Text style={styles.statLabel}>Current streak</Text>
-            </View>
-
-            <View style={styles.statCard}>
-              <View style={[styles.statIcon, { backgroundColor: '#E6EDFF' }]}>
-                <Ionicons name="time-outline" size={21} color="#536DE8" />
-              </View>
-              <Text style={styles.statNumber}>18 hrs</Text>
-              <Text style={styles.statLabel}>Workout time</Text>
-            </View>
-          </View>
-        </View>
-
-        {/* Settings */}
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Account Settings</Text>
-
-          <View style={styles.settingsCard}>
-            {settings.map((item, index) => (
-              <Pressable
-                key={item.title}
-                onPress={item.action}
-                style={[
-                  styles.settingItem,
-                  index !== settings.length - 1 && styles.settingBorder,
-                ]}
-              >
-                <View style={styles.settingIcon}>
-                  <Ionicons
-                    name={item.icon}
-                    size={21}
-                    color={theme.primary}
-                  />
-                </View>
-
-                <View style={styles.settingContent}>
-                  <Text style={styles.settingTitle}>{item.title}</Text>
-                  <Text style={styles.settingSubtitle}>{item.subtitle}</Text>
-                </View>
-
-                {'showToggle' in item && item.showToggle ? (
-                  <View
-                    style={[
-                      styles.toggle,
-                      notificationsEnabled && styles.toggleActive,
-                    ]}
-                  >
-                    <View
-                      style={[
-                        styles.toggleKnob,
-                        notificationsEnabled && styles.toggleKnobActive,
-                      ]}
-                    />
-                  </View>
-                ) : (
-                  <Ionicons
-                    name="chevron-forward"
-                    size={19}
-                    color={theme.secondaryText}
-                  />
-                )}
-              </Pressable>
-            ))}
-          </View>
-        </View>
-
-        {/* Logout */}
-        <Pressable
-          style={styles.logoutButton}
-          onPress={signOutWithConfirm}
-        >
-          <Ionicons name="log-out-outline" size={21} color="#DC4545" />
-          <Text style={styles.logoutText}>Log Out</Text>
-        </Pressable>
-
-        <Text style={styles.version}>GymSync · Version 1.0.0</Text>
-
-        <View style={{ height: 20 }} />
-      </ScrollView>
-
-      <EditProfileModal
-        visible={editing}
-        profile={profile}
-        onClose={() => setEditing(false)}
-        onSaved={setProfile}
+    <Screen>
+      <PageHeader
+        title="Profile"
+        right={<IconButton icon="create-outline" onPress={() => setEditing(true)} accessibilityLabel="Edit profile" />}
       />
-    </SafeAreaView>
+
+      <Card style={styles.hero}>
+        <Avatar name={profile?.full_name || profile?.email} size={64} accent />
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={[Type.title2, { color: theme.text }]} numberOfLines={1}>
+            {profile?.full_name || 'Member'}
+          </Text>
+          <Text style={[Type.caption, { color: theme.secondaryText, marginTop: 2 }]} numberOfLines={1}>
+            {profile?.email ?? ''}
+          </Text>
+          <Text style={[Type.micro, { color: theme.primary, marginTop: 6 }]} numberOfLines={1}>
+            MEMBER{gym?.name ? ` · ${gym.name.toUpperCase()}` : ''}
+          </Text>
+        </View>
+      </Card>
+
+      {notice ? (
+        <Banner tone={notice.tone} icon={notice.tone === 'accent' ? 'mail-outline' : 'alert-circle'}
+          title={notice.text} onPress={() => setNotice(null)} />
+      ) : null}
+
+      <Row style={{ marginBottom: 18 }}>
+        <StatTile icon="flame-outline" value={stats.streak} label="Day streak" />
+        <StatTile icon="calendar-outline" value={stats.month} label="Visits this month" />
+      </Row>
+
+      <ListGroup style={{ marginBottom: 18 }}>
+        <ListRow
+          icon="card-outline"
+          iconTone={plan ? (plan.days <= 10 ? 'warning' : 'accent') : 'neutral'}
+          title={plan ? plan.name : 'No active plan'}
+          subtitle={plan ? `${plan.days} day${plan.days === 1 ? '' : 's'} left` : 'Tap to choose a plan'}
+          onPress={() => router.push('/(member)/membership' as any)}
+        />
+        <ListRow icon="time-outline" title="Attendance history" subtitle={`Member since ${since}`}
+          onPress={() => router.push('/(member)/attendance' as any)} />
+      </ListGroup>
+
+      {gym ? (
+        <>
+          <SectionHeader title="Your gym" />
+          <ListGroup style={{ marginBottom: 18 }}>
+            <ListRow
+              icon="business-outline"
+              iconTone="accent"
+              title={gym.name}
+              subtitle={gym.address || 'No address added'}
+              onPress={gym.latitude != null && gym.longitude != null
+                ? () => Linking.openURL(mapsUrl(gym.latitude!, gym.longitude!)).catch(() => {})
+                : undefined}
+            />
+            {gym.phone ? (
+              <ListRow icon="call-outline" title="Call the gym" subtitle={gym.phone}
+                onPress={() => Linking.openURL(`tel:${gym.phone}`).catch(() => {})} />
+            ) : null}
+            {gym.email ? (
+              <ListRow icon="mail-outline" title="Email the gym" subtitle={gym.email}
+                onPress={() => Linking.openURL(`mailto:${gym.email}`).catch(() => {})} />
+            ) : null}
+          </ListGroup>
+        </>
+      ) : null}
+
+      <SectionHeader title="Account" />
+      <ListGroup style={{ marginBottom: 18 }}>
+        <ListRow icon="person-outline" title="Personal details" subtitle="Name, phone, gender"
+          onPress={() => setEditing(true)} />
+        <ListRow icon="key-outline" title="Change password" subtitle="We’ll email you a reset link"
+          onPress={changePassword} />
+        <ListRow
+          icon={themeMode === 'dark' ? 'moon-outline' : 'sunny-outline'}
+          title="Appearance"
+          subtitle={themeMode === 'dark' ? 'Dark' : 'Light'}
+          onPress={toggleTheme}
+          chevron={false}
+          right={<Text style={[Type.micro, { color: theme.primary }]}>SWITCH</Text>}
+        />
+      </ListGroup>
+
+      <ListGroup>
+        <ListRow icon="log-out-outline" title="Sign out" destructive onPress={signOutWithConfirm} />
+      </ListGroup>
+
+      <Text style={[Type.caption, { color: theme.secondaryText, textAlign: 'center', marginTop: 22 }]}>
+        GymSync · v1.0.0
+      </Text>
+
+      <EditProfileModal visible={editing} profile={profile} onClose={() => setEditing(false)} onSaved={setProfile} />
+    </Screen>
   );
 }
 
-function createStyles(theme: (typeof Colors)['light']) {
-  return StyleSheet.create({
-    safeArea: {
-      flex: 1,
-      backgroundColor: theme.background,
-    },
-    container: {
-      paddingHorizontal: 20,
-      paddingTop: 15,
-      paddingBottom: 20,
-    },
-    header: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      alignItems: 'center',
-      marginBottom: 22,
-    },
-    eyebrow: {
-      color: theme.primary,
-      fontSize: 10,
-      fontWeight: '800',
-      letterSpacing: 1.5,
-      marginBottom: 5,
-    },
-    pageTitle: {
-      color: theme.text,
-      fontSize: 28,
-      fontWeight: '800',
-    },
-    headerButton: {
-      width: 45,
-      height: 45,
-      borderRadius: 15,
-      backgroundColor: theme.card,
-      borderWidth: 1,
-      borderColor: theme.border,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    profileCard: {
-      backgroundColor: theme.card,
-      borderRadius: 22,
-      borderWidth: 1,
-      borderColor: theme.border,
-      padding: 22,
-      alignItems: 'center',
-      marginBottom: 17,
-    },
-    avatar: {
-      width: 86,
-      height: 86,
-      borderRadius: 28,
-      backgroundColor: theme.background,
-      borderWidth: 1,
-      borderColor: theme.border,
-      alignItems: 'center',
-      justifyContent: 'center',
-      marginBottom: 14,
-    },
-    name: {
-      color: theme.text,
-      fontSize: 22,
-      fontWeight: '800',
-    },
-    email: {
-      color: theme.secondaryText,
-      fontSize: 13,
-      marginTop: 5,
-    },
-    memberBadge: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 6,
-      backgroundColor: theme.background,
-      borderRadius: 20,
-      paddingHorizontal: 12,
-      paddingVertical: 7,
-      marginTop: 13,
-    },
-    memberBadgeText: {
-      color: theme.primary,
-      fontSize: 11,
-      fontWeight: '700',
-    },
-    profileDivider: {
-      height: 1,
-      width: '100%',
-      backgroundColor: theme.border,
-      marginVertical: 20,
-    },
-    profileDetails: {
-      flexDirection: 'row',
-      width: '100%',
-      justifyContent: 'space-around',
-    },
-    detailItem: {
-      flex: 1,
-      alignItems: 'center',
-      gap: 6,
-    },
-    detailLabel: {
-      color: theme.secondaryText,
-      fontSize: 11,
-    },
-    detailValue: {
-      color: theme.text,
-      fontSize: 14,
-      fontWeight: '700',
-    },
-    verticalDivider: {
-      width: 1,
-      backgroundColor: theme.border,
-      marginHorizontal: 10,
-    },
-    membershipCard: {
-      backgroundColor: theme.primary,
-      borderRadius: 21,
-      padding: 20,
-      marginBottom: 26,
-    },
-    membershipTop: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-    },
-    membershipEyebrow: {
-      color: '#FFFFFF',
-      opacity: 0.8,
-      fontSize: 10,
-      fontWeight: '700',
-      letterSpacing: 1,
-    },
-    membershipTitle: {
-      color: '#FFFFFF',
-      fontSize: 22,
-      fontWeight: '800',
-      marginTop: 8,
-    },
-    membershipSubtitle: {
-      color: '#FFFFFF',
-      opacity: 0.85,
-      fontSize: 11,
-      marginTop: 5,
-    },
-    membershipIcon: {
-      width: 53,
-      height: 53,
-      borderRadius: 17,
-      backgroundColor: 'rgba(255,255,255,0.18)',
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    membershipFooter: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      alignItems: 'center',
-      borderTopWidth: 1,
-      borderTopColor: 'rgba(255,255,255,0.25)',
-      marginTop: 20,
-      paddingTop: 16,
-    },
-    membershipSmallLabel: {
-      color: '#FFFFFF',
-      opacity: 0.8,
-      fontSize: 10,
-      fontWeight: '700',
-    },
-    membershipStatus: {
-      color: '#FFFFFF',
-      fontSize: 15,
-      fontWeight: '800',
-      marginTop: 4,
-    },
-    viewPlanButton: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 8,
-      paddingHorizontal: 13,
-      paddingVertical: 10,
-      borderRadius: 11,
-      backgroundColor: 'rgba(255,255,255,0.17)',
-    },
-    viewPlanText: {
-      color: '#FFFFFF',
-      fontSize: 12,
-      fontWeight: '700',
-    },
-    section: {
-      marginBottom: 26,
-    },
-    sectionTitle: {
-      color: theme.text,
-      fontSize: 18,
-      fontWeight: '800',
-      marginBottom: 14,
-    },
-    statsRow: {
-      flexDirection: 'row',
-      gap: 9,
-    },
-    statCard: {
-      flex: 1,
-      minWidth: 0,
-      backgroundColor: theme.card,
-      borderRadius: 16,
-      borderWidth: 1,
-      borderColor: theme.border,
-      padding: 12,
-    },
-    statIcon: {
-      width: 38,
-      height: 38,
-      borderRadius: 12,
-      alignItems: 'center',
-      justifyContent: 'center',
-      marginBottom: 11,
-    },
-    statNumber: {
-      color: theme.text,
-      fontSize: 17,
-      fontWeight: '800',
-    },
-    statLabel: {
-      color: theme.secondaryText,
-      fontSize: 10,
-      marginTop: 5,
-      lineHeight: 14,
-    },
-    settingsCard: {
-      backgroundColor: theme.card,
-      borderRadius: 19,
-      borderWidth: 1,
-      borderColor: theme.border,
-      paddingHorizontal: 14,
-    },
-    settingItem: {
-      minHeight: 76,
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 12,
-      paddingVertical: 13,
-    },
-    settingBorder: {
-      borderBottomWidth: 1,
-      borderBottomColor: theme.border,
-    },
-    settingIcon: {
-      width: 42,
-      height: 42,
-      borderRadius: 13,
-      backgroundColor: theme.background,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    settingContent: {
-      flex: 1,
-      minWidth: 0,
-    },
-    settingTitle: {
-      color: theme.text,
-      fontSize: 13,
-      fontWeight: '700',
-    },
-    settingSubtitle: {
-      color: theme.secondaryText,
-      fontSize: 10,
-      marginTop: 5,
-    },
-    toggle: {
-      width: 42,
-      height: 24,
-      borderRadius: 20,
-      padding: 3,
-      justifyContent: 'center',
-      backgroundColor: theme.border,
-    },
-    toggleActive: {
-      backgroundColor: theme.primary,
-    },
-    toggleKnob: {
-      width: 18,
-      height: 18,
-      borderRadius: 9,
-      backgroundColor: '#FFFFFF',
-    },
-    toggleKnobActive: {
-      alignSelf: 'flex-end',
-    },
-    logoutButton: {
-      minHeight: 52,
-      borderWidth: 1,
-      borderColor: '#F3CDCD',
-      borderRadius: 15,
-      backgroundColor: theme.card,
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 9,
-    },
-    logoutText: {
-      color: '#DC4545',
-      fontSize: 14,
-      fontWeight: '700',
-    },
-    version: {
-      color: theme.secondaryText,
-      textAlign: 'center',
-      fontSize: 11,
-      marginTop: 16,
-    },
-  });
-}
-
-
-
+const styles = StyleSheet.create({
+  hero: { flexDirection: 'row', alignItems: 'center', gap: 16, marginBottom: 14, padding: 18 },
+});

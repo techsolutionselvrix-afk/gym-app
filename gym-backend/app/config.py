@@ -23,6 +23,13 @@ class Settings(BaseSettings):
 
     bootstrap_super_admin_email: str | None = None
 
+    # Where gym owners send their subscription payments (manual UPI, no gateway).
+    platform_upi_id: str | None = None
+    platform_upi_name: str = Field(default="GymSync")
+    platform_qr_image_url: str | None = None
+    # A pending payment this old is treated as unpaid and the gym is suspended.
+    payment_grace_days: int = Field(default=3)
+
     @property
     def is_prod(self) -> bool:
         return self.app_env.lower() in ("production", "prod")

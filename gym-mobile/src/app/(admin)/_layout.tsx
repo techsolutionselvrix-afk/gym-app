@@ -1,19 +1,20 @@
-import { Tabs, useRouter, usePathname } from 'expo-router';
-import {
-  StyleSheet,
-  View,
-  ActivityIndicator,
-} from 'react-native';
-import { useAppTheme } from '@/context/ThemeContext';
+import { Tabs } from 'expo-router';
+import { View, ActivityIndicator, type ColorValue } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useTabOptions } from '@/components/ui/useTabOptions';
+import { useAppTheme } from '@/context/ThemeContext';
 import { useRoleGuard } from '@/lib/useRoleGuard';
+
+type IconName = keyof typeof Ionicons.glyphMap;
+
+const tabIcon = (outline: IconName, filled: IconName) =>
+  ({ color, focused }: { color: ColorValue; focused: boolean }) => (
+    <Ionicons name={focused ? filled : outline} size={22} color={String(color)} />
+  );
 
 export default function OwnerTabLayout() {
   const { theme } = useAppTheme();
-  const router = useRouter();
-  const pathname = usePathname();
-  const insets = useSafeAreaInsets();
+  const options = useTabOptions();
   const guard = useRoleGuard('admin');
 
   if (guard !== 'authorized') {
@@ -24,150 +25,15 @@ export default function OwnerTabLayout() {
     );
   }
 
-  const items = [
-    {
-      label: 'Home',
-      route: '/(admin)/dashboard',
-      icon: 'home-outline' as const,
-      activeIcon: 'home' as const,
-    },
-    {
-      label: 'Members',
-      route: '/(admin)/members',
-      icon: 'people-outline' as const,
-      activeIcon: 'people' as const,
-    },
-    {
-      label: 'Attendance',
-      route: '/(admin)/attendance',
-      icon: 'calendar-outline' as const,
-      activeIcon: 'calendar' as const,
-    },
-    {
-      label: 'Classes',
-      route: '/(admin)/classes',
-      icon: 'barbell-outline' as const,
-      activeIcon: 'barbell' as const,
-    },
-    {
-      label: 'More',
-      route: '/(admin)/more',
-      icon: 'menu-outline' as const,
-      activeIcon: 'menu' as const,
-    },
-  ];
-
   return (
-    <Tabs
-  screenOptions={{
-    headerShown: false,
-    tabBarActiveTintColor: theme.primary,
-    tabBarInactiveTintColor: theme.secondaryText,
-    tabBarStyle: {
-      backgroundColor: theme.card,
-      borderTopColor: theme.border,
-      height: 70,
-      paddingBottom: 10,
-      paddingTop: 5,
-    },
-    tabBarItemStyle: {
-      justifyContent: 'center',
-      alignItems: 'center',
-    },
-  }}
->
-  <Tabs.Screen
-    name="dashboard"
-    options={{
-      title: 'Home',
-      tabBarIcon: ({ color, size, focused }) => (
-        <Ionicons name={focused ? 'home' : 'home-outline'} size={size} color={String(color ?? '#999999')} />
-      ),
-    }}
-  />
+    <Tabs screenOptions={options}>
+      <Tabs.Screen name="dashboard" options={{ title: 'Home', tabBarIcon: tabIcon('home-outline', 'home') }} />
+      <Tabs.Screen name="members" options={{ title: 'Members', tabBarIcon: tabIcon('people-outline', 'people') }} />
+      <Tabs.Screen name="attendance" options={{ title: 'Attendance', tabBarIcon: tabIcon('calendar-outline', 'calendar') }} />
+      <Tabs.Screen name="classes" options={{ title: 'Classes', tabBarIcon: tabIcon('barbell-outline', 'barbell') }} />
+      <Tabs.Screen name="more" options={{ title: 'More', tabBarIcon: tabIcon('menu-outline', 'menu') }} />
 
-  <Tabs.Screen
-    name="members"
-    options={{
-      title: 'Members',
-      tabBarIcon: ({ color, size, focused }) => (
-        <Ionicons name={focused ? 'people' : 'people-outline'} size={size} color={String(color ?? '#999999')} />
-      ),
-    }}
-  />
-
-  <Tabs.Screen
-    name="attendance"
-    options={{
-      title: 'Attendance',
-      tabBarIcon: ({ color, size, focused }) => (
-        <Ionicons name={focused ? 'calendar' : 'calendar-outline'} size={size} color={String(color ?? '#999999')} />
-      ),
-    }}
-  />
-
-  <Tabs.Screen
-    name="classes"
-    options={{
-      title: 'Classes',
-      tabBarIcon: ({ color, size, focused }) => (
-        <Ionicons name={focused ? 'barbell' : 'barbell-outline'} size={size} color={String(color ?? '#999999')} />
-      ),
-    }}
-  />
-
-  <Tabs.Screen
-    name="more"
-    options={{
-      title: 'More',
-      tabBarIcon: ({ color, size, focused }) => (
-        <Ionicons name={focused ? 'menu' : 'menu-outline'} size={size} color={String(color ?? '#999999')}/>
-      ),
-    }}
-  />
-
-  <Tabs.Screen name="profile" options={{ href: null }} />
-  <Tabs.Screen name="coming-soon" options={{ href: null }} />
-</Tabs>
+      <Tabs.Screen name="profile" options={{ href: null }} />
+    </Tabs>
   );
 }
-
-const styles = StyleSheet.create({
-  bottomNav: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-around',
-    borderTopWidth: 1,
-    paddingTop: 8,
-  },
-  navItem: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    minHeight: 48,
-    gap: 4,
-  },
-  centerNavItem: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    minHeight: 48,
-    gap: 4,
-    marginTop: -16,
-  },
-  centerButton: {
-    width: 54,
-    height: 54,
-    borderRadius: 27,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 1,
-  },
-  navLabel: {
-    fontSize: 10,
-    fontWeight: '500',
-  },
-  activeLabel: {
-    fontWeight: '700',
-  },
-});
